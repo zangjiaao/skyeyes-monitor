@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseCsv } from "../src/import/table";
-import { termMatches, verifyHit } from "../src/domain/terms";
+import { assertTermList, termMatches, verifyHit } from "../src/domain/terms";
 import type { QueryTarget } from "../src/domain/types";
 import { xProvider } from "../src/sources/x";
 
@@ -141,6 +141,16 @@ describe("每个目标、每条检索词有自己的页数", () => {
     expect(blaHit?.matchedTarget).toBe("俾路支解放军");
     expect(result.records.find((record) => record.text.includes("俾路支解放军"))?.matchedTerm).toBe("俾路支解放军");
     expect(result.records.some((record) => record.matchedTarget === "俾路支解放阵地" && record.matchedTerm === "BLF")).toBe(true);
+  });
+});
+
+describe("检索词数量", () => {
+  it("不限制条数，仍拒绝空列表和超长单项", () => {
+    const terms = Array.from({ length: 40 }, (_, index) => `term-${index}`);
+    expect(assertTermList(terms, "检索词")).toEqual(terms);
+    expect(assertTermList([], "排除词", true)).toEqual([]);
+    expect(() => assertTermList([], "检索词")).toThrow("检索词不能为空");
+    expect(() => assertTermList(["x".repeat(201)], "检索词")).toThrow("检索词每一项不能超过 200 字");
   });
 });
 
