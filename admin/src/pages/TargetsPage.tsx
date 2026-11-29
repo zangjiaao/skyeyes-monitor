@@ -8,7 +8,7 @@ import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
 import { MultiSelector } from "@astryxdesign/core/MultiSelector";
 import { RadioList, RadioListItem } from "@astryxdesign/core/RadioList";
 import { Selector } from "@astryxdesign/core/Selector";
-import { Table } from "@astryxdesign/core/Table";
+import { Table, pixel, proportional } from "@astryxdesign/core/Table";
 import { TextArea } from "@astryxdesign/core/TextArea";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { api } from "../api";
@@ -462,24 +462,27 @@ export function TargetsPage() {
         idKey="id"
         data={targets}
         columns={[
-          { key: "kind", header: "类型" },
-          { key: "name", header: "显示名" },
+          { key: "kind", header: "类型", width: pixel(108) },
+          { key: "name", header: "显示名", width: proportional(6, { minWidth: 120 }) },
           {
             key: "terms",
             header: "检索词",
+            width: proportional(13, { minWidth: 200 }),
             renderCell: (row) => (row.terms || row.query).split(/\r?\n/).filter(Boolean).join(" · "),
           },
           {
             key: "exclude_terms",
             header: "排除词",
+            width: proportional(5, { minWidth: 96 }),
             renderCell: (row) => row.exclude_terms?.split(/\r?\n/).filter(Boolean).join(" · ") || "—",
           },
-          { key: "match_mode", header: "匹配方式", renderCell: (row) => row.kind === "handle" ? "作者账号" : matchModeLabel(row.match_mode) },
-          { key: "case_sensitive", header: "区分大小写", renderCell: (row) => (row.case_sensitive ? "是" : "否") },
-          { key: "enabled", header: "启用", renderCell: (row) => (row.enabled ? "是" : "否") },
+          { key: "match_mode", header: "匹配方式", width: pixel(140), renderCell: (row) => row.kind === "handle" ? "作者账号" : matchModeLabel(row.match_mode) },
+          { key: "case_sensitive", header: "区分大小写", width: pixel(100), renderCell: (row) => (row.case_sensitive ? "是" : "否") },
+          { key: "enabled", header: "启用", width: pixel(64), renderCell: (row) => (row.enabled ? "是" : "否") },
           {
             key: "actions",
             header: "操作",
+            width: pixel(188),
             renderCell: (row) => (
               <HStack gap={1}>
                 <Button
