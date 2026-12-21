@@ -7,6 +7,7 @@ import {
   SUBREQUEST_BUDGET_MIN,
 } from "../pipeline/subrequest-budget";
 import {
+  EVENT_RETENTION_DAYS_DEFAULT,
   LOG_RETENTION_DAYS_DEFAULT,
   NOISE_RETENTION_DAYS_DEFAULT,
   RECORD_RETENTION_DAYS_DEFAULT,
@@ -58,6 +59,7 @@ export const SETTING_DEFAULTS: Record<string, string> = {
   exclude_ads: "1",
   relevance_enabled: "1",
   relevance_threshold: "40",
+  drop_low_relevance: "1",
   ai_provider: "deepseek",
   ai_model: "deepseek-chat",
   ai_enabled: "1",
@@ -65,6 +67,7 @@ export const SETTING_DEFAULTS: Record<string, string> = {
   subrequest_budget: String(SUBREQUEST_BUDGET_DEFAULT),
   record_retention_days: String(RECORD_RETENTION_DAYS_DEFAULT),
   noise_retention_days: String(NOISE_RETENTION_DAYS_DEFAULT),
+  event_retention_days: String(EVENT_RETENTION_DAYS_DEFAULT),
   log_retention_days: String(LOG_RETENTION_DAYS_DEFAULT),
 };
 
@@ -104,6 +107,7 @@ export interface AppSettings {
   excludeAds: boolean;
   relevanceEnabled: boolean;
   relevanceThreshold: number;
+  dropLowRelevance: boolean;
   aiProvider: "deepseek" | "workers";
   aiModel: string;
   aiEnabled: boolean;
@@ -111,6 +115,7 @@ export interface AppSettings {
   subrequestBudget: number;
   recordRetentionDays: number;
   noiseRetentionDays: number;
+  eventRetentionDays: number;
   logRetentionDays: number;
 }
 
@@ -196,6 +201,7 @@ export function parseSettings(raw: Record<string, string>): AppSettings {
     excludeAds: flag(merged.exclude_ads, true),
     relevanceEnabled: flag(merged.relevance_enabled, true),
     relevanceThreshold: clampInt(merged.relevance_threshold, 40, 0, 100),
+    dropLowRelevance: flag(merged.drop_low_relevance, true),
     aiProvider: merged.ai_provider === "workers" ? "workers" : "deepseek",
     aiModel: merged.ai_model.trim() || "deepseek-chat",
     aiEnabled: flag(merged.ai_enabled, true),
@@ -215,6 +221,12 @@ export function parseSettings(raw: Record<string, string>): AppSettings {
     noiseRetentionDays: clampInt(
       merged.noise_retention_days,
       NOISE_RETENTION_DAYS_DEFAULT,
+      0,
+      RETENTION_DAYS_MAX,
+    ),
+    eventRetentionDays: clampInt(
+      merged.event_retention_days,
+      EVENT_RETENTION_DAYS_DEFAULT,
       0,
       RETENTION_DAYS_MAX,
     ),
@@ -277,6 +289,10 @@ export function validateSettingsPatch(patch: Record<string, unknown>): Record<st
   if (next.noise_retention_days !== undefined) {
     if (next.noise_retention_days === "") next.noise_retention_days = String(NOISE_RETENTION_DAYS_DEFAULT);
     assertInt(next.noise_retention_days, 0, RETENTION_DAYS_MAX, `低相关度/已删记录保留天数必须是 0 到 ${RETENTION_DAYS_MAX}，0 表示不单独提前清理`);
+  }
+  if (next.event_retention_days !== undefined) {
+    if (next.event_retention_days === "") next.event_retention_days = String(EVENT_RETENTION_DAYS_DEFAULT);
+    assertInt(next.event_retention_days, 0, RETENTION_DAYS_MAX, `采集调试事件保留天数必须是 0 到 ${RETENTION_DAYS_MAX}，0 表示随运行记录一起清理`);
   }
   if (next.log_retention_days !== undefined) {
     if (next.log_retention_days === "") next.log_retention_days = String(LOG_RETENTION_DAYS_DEFAULT);

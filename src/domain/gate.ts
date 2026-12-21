@@ -153,6 +153,7 @@ export function decideAdmission(input: {
   relevanceScore: number | null;
   relevanceThreshold: number;
   relevant?: boolean | null;
+  dropLowRelevance?: boolean;
 }): Admission {
   const timeStatus = classifyPublishTime(input.publishedAt, input.window);
   if (timeStatus === "out_of_window") {
@@ -167,15 +168,16 @@ export function decideAdmission(input: {
   if (input.republish) {
     return { action: "drop", timeStatus, excludeReason: "republish" };
   }
+  const lowRelevanceAction: AdmissionAction = input.dropLowRelevance ? "drop" : "store_only";
   if (input.relevanceEnabled && input.relevant === false) {
-    return { action: "store_only", timeStatus, excludeReason: "relevance" };
+    return { action: lowRelevanceAction, timeStatus, excludeReason: "relevance" };
   }
   if (
     input.relevanceEnabled
     && input.relevanceScore != null
     && input.relevanceScore < input.relevanceThreshold
   ) {
-    return { action: "store_only", timeStatus, excludeReason: "relevance" };
+    return { action: lowRelevanceAction, timeStatus, excludeReason: "relevance" };
   }
   return { action: "deliver", timeStatus, excludeReason: null };
 }

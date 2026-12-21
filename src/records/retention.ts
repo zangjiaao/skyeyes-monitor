@@ -1,19 +1,21 @@
 import { DELIVERABLE_SQL } from "../domain/gate";
 
-export const RECORD_RETENTION_DAYS_DEFAULT = 7;
-export const NOISE_RETENTION_DAYS_DEFAULT = 2;
+export const RECORD_RETENTION_DAYS_DEFAULT = 3;
+export const NOISE_RETENTION_DAYS_DEFAULT = 1;
+export const EVENT_RETENTION_DAYS_DEFAULT = 2;
 export const LOG_RETENTION_DAYS_DEFAULT = 30;
 export const RETENTION_DAYS_MAX = 365;
 
 export const PRUNE_CHUNK_SIZE = 80;
 export const PRUNE_MAX_RECORDS_PER_PASS = 1600;
-export const PRUNE_MAX_LOGS_PER_PASS = 800;
+export const PRUNE_MAX_LOGS_PER_PASS = 1200;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export interface RetentionPolicy {
   recordRetentionDays: number;
   noiseRetentionDays: number;
+  eventRetentionDays: number;
   logRetentionDays: number;
 }
 
@@ -107,6 +109,35 @@ async function deleteTableByTime(
   const extra = await db.prepare(
     `SELECT id FROM ${table} WHERE ${timeColumn} < ? LIMIT 1`,
   ).bind(cutoff).first();
+  return { deleted, hitBudget: Boolean(extra) };
+}
+
+async function deleteExpiredEvents(
+  db: D1Database,
+  cutoff: string,
+  activeIds: string[],
+  chunkSize: number,
+  budget: number,
+): Promise<{ deleted: number; hitBudget: boolean }> {
+  const activeClause = activeIds.length > 0 ? ` AND run_id NOT IN (${marks(activeIds.length)})` : "";
+  let deleted = 0;
+  while (deleted < budget) {
+    const limit = Math.min(chunkSize, budget - deleted);
+    const rows = await db.prepare(
+      `SELECT id FROM run_events WHERE created_at < ?${activeClause} ORDER BY id ASC LIMIT ?`,
+    ).bind(cutoff, ...activeIds, limit).all<{ id: number }>();
+    const ids = rows.results.map((row) => row.id);
+    if (ids.length === 0) return { deleted, hitBudget: false };
+    const res = await db.prepare(
+      `DELETE FROM run_events WHERE id IN (${marks(ids.length)})`,
+    ).bind(...ids).run();
+    const changes = Number(res.meta.changes ?? 0);
+    deleted += changes;
+    if (ids.length < limit || changes === 0) return { deleted, hitBudget: false };
+  }
+  const extra = await db.prepare(
+    `SELECT id FROM run_events WHERE created_at < ?${activeClause} LIMIT 1`,
+  ).bind(cutoff, ...activeIds).first();
   return { deleted, hitBudget: Boolean(extra) };
 }
 
@@ -225,9 +256,12 @@ export async function pruneExpiredData(
     hasMore: false,
   };
 
+  const needsActive = (maxRecords > 0 && (policy.noiseRetentionDays > 0 || policy.recordRetentionDays > 0))
+    || (maxLogs > 0 && policy.eventRetentionDays > 0);
+  const activeIds = needsActive ? (await activeRunIds(db)).slice(0, 15) : [];
+  const activeClause = activeIds.length > 0 ? ` AND run_id NOT IN (${marks(activeIds.length)})` : "";
+
   if (maxRecords > 0 && (policy.noiseRetentionDays > 0 || policy.recordRetentionDays > 0)) {
-    const activeIds = (await activeRunIds(db)).slice(0, 15);
-    const activeClause = activeIds.length > 0 ? ` AND run_id NOT IN (${marks(activeIds.length)})` : "";
     let remainingRecordBudget = maxRecords;
 
     if (policy.noiseRetentionDays > 0 && remainingRecordBudget > 0) {
@@ -267,33 +301,47 @@ export async function pruneExpiredData(
     }
   }
 
-  if (maxLogs > 0 && policy.logRetentionDays > 0) {
-    const logCutoff = cutoffIso(now, policy.logRetentionDays);
+  if (maxLogs > 0 && (policy.eventRetentionDays > 0 || policy.logRetentionDays > 0)) {
     let remainingLogBudget = maxLogs;
 
-    const runCleanup = await deleteExpiredRuns(db, logCutoff, chunkSize, remainingLogBudget);
-    result.runs = runCleanup.runs;
-    result.batches = runCleanup.batches;
-    result.runEvents = runCleanup.runEvents;
-    remainingLogBudget = Math.max(0, remainingLogBudget - (runCleanup.runs + runCleanup.batches + runCleanup.runEvents));
-    if (runCleanup.hitBudget) result.hasMore = true;
+    if (policy.eventRetentionDays > 0 && remainingLogBudget > 0) {
+      const eventDays = policy.logRetentionDays > 0
+        ? Math.min(policy.eventRetentionDays, policy.logRetentionDays)
+        : policy.eventRetentionDays;
+      const eventCutoff = cutoffIso(now, eventDays);
+      const events = await deleteExpiredEvents(db, eventCutoff, activeIds, chunkSize, remainingLogBudget);
+      result.runEvents += events.deleted;
+      remainingLogBudget = Math.max(0, remainingLogBudget - events.deleted);
+      if (events.hitBudget) result.hasMore = true;
+    }
 
-    if (remainingLogBudget > 0) {
-      const usage = await deleteTableByTime(db, "api_usage", "recorded_at", logCutoff, chunkSize, remainingLogBudget);
-      result.apiUsage = usage.deleted;
-      remainingLogBudget = Math.max(0, remainingLogBudget - usage.deleted);
-      if (usage.hitBudget) result.hasMore = true;
-    }
-    if (remainingLogBudget > 0) {
-      const rates = await deleteTableByTime(db, "rate_events", "recorded_at", logCutoff, chunkSize, remainingLogBudget);
-      result.rateEvents = rates.deleted;
-      remainingLogBudget = Math.max(0, remainingLogBudget - rates.deleted);
-      if (rates.hitBudget) result.hasMore = true;
-    }
-    if (remainingLogBudget > 0) {
-      const emails = await deleteTableByTime(db, "email_log", "created_at", logCutoff, chunkSize, remainingLogBudget);
-      result.emailLog = emails.deleted;
-      if (emails.hitBudget) result.hasMore = true;
+    if (policy.logRetentionDays > 0 && remainingLogBudget > 0) {
+      const logCutoff = cutoffIso(now, policy.logRetentionDays);
+
+      const runCleanup = await deleteExpiredRuns(db, logCutoff, chunkSize, remainingLogBudget);
+      result.runs = runCleanup.runs;
+      result.batches = runCleanup.batches;
+      result.runEvents += runCleanup.runEvents;
+      remainingLogBudget = Math.max(0, remainingLogBudget - (runCleanup.runs + runCleanup.batches + runCleanup.runEvents));
+      if (runCleanup.hitBudget) result.hasMore = true;
+
+      if (remainingLogBudget > 0) {
+        const usage = await deleteTableByTime(db, "api_usage", "recorded_at", logCutoff, chunkSize, remainingLogBudget);
+        result.apiUsage = usage.deleted;
+        remainingLogBudget = Math.max(0, remainingLogBudget - usage.deleted);
+        if (usage.hitBudget) result.hasMore = true;
+      }
+      if (remainingLogBudget > 0) {
+        const rates = await deleteTableByTime(db, "rate_events", "recorded_at", logCutoff, chunkSize, remainingLogBudget);
+        result.rateEvents = rates.deleted;
+        remainingLogBudget = Math.max(0, remainingLogBudget - rates.deleted);
+        if (rates.hitBudget) result.hasMore = true;
+      }
+      if (remainingLogBudget > 0) {
+        const emails = await deleteTableByTime(db, "email_log", "created_at", logCutoff, chunkSize, remainingLogBudget);
+        result.emailLog = emails.deleted;
+        if (emails.hitBudget) result.hasMore = true;
+      }
     }
   }
 

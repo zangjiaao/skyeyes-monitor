@@ -112,12 +112,16 @@ describe("规则过滤", () => {
 });
 
 describe("相关度阈值", () => {
-  it("低于阈值的条目留档但不进入日报，评分失败时仍进入", () => {
+  it("低于阈值的条目留档但不进入日报，开启低相关度不入库时直接丢弃，评分失败时仍进入", () => {
     const low = admit("x", {}, { relevanceScore: 20, ruleReason: null });
-    const high = admit("x", {}, { relevanceScore: 80, ruleReason: null });
-    const missing = admit("x", {}, { relevanceScore: null, ruleReason: null });
-    const disabled = admit("x", {}, { relevanceScore: 1, relevanceThreshold: 0, ruleReason: null });
+    const dropped = admit("x", {}, { relevanceScore: 20, ruleReason: null, dropLowRelevance: true });
+    const droppedIrrelevant = admit("x", {}, { relevant: false, relevanceScore: 80, ruleReason: null, dropLowRelevance: true });
+    const high = admit("x", {}, { relevanceScore: 80, ruleReason: null, dropLowRelevance: true });
+    const missing = admit("x", {}, { relevanceScore: null, ruleReason: null, dropLowRelevance: true });
+    const disabled = admit("x", {}, { relevanceScore: 1, relevanceThreshold: 0, ruleReason: null, dropLowRelevance: true });
     expect(low).toMatchObject({ action: "store_only", excludeReason: "relevance" });
+    expect(dropped).toMatchObject({ action: "drop", excludeReason: "relevance" });
+    expect(droppedIrrelevant).toMatchObject({ action: "drop", excludeReason: "relevance" });
     expect(high.action).toBe("deliver");
     expect(missing.action).toBe("deliver");
     expect(disabled.action).toBe("deliver");
