@@ -4,7 +4,7 @@ import { assertAllowedEmail, authenticate } from "../auth/access";
 import { EDITABLE_SETTINGS, SETTING_DEFAULTS, loadSettings, saveSettings, validateSettingsPatch } from "../config/settings";
 import { probeTranslationFallbackModel } from "../translate";
 import { authorBlockKey, DELIVERABLE_SQL } from "../domain/gate";
-import { closedWindow, decideSchedule, utcOffsetLabel } from "../domain/time";
+import { closedWindow, utcOffsetLabel } from "../domain/time";
 import { assertTermList, flagEnabled, joinTerms, parseMatchMode, splitLines, termsFromUnknown, uniqueTerms } from "../domain/terms";
 import { TARGET_KINDS, type MatchMode, type TargetKind } from "../domain/types";
 import {
@@ -29,7 +29,7 @@ import { retranslateRecords } from "../records/retranslate";
 import { interpretStoredRecords } from "../records/interpret";
 import { enqueueErrorMessage } from "../pipeline/queue-batch";
 import { ActiveRunError, RunScopeError, parseRunCountryIds, cancelRun, requeueStuckBatches, resendRunDigest } from "../pipeline/run";
-import { insertJob, parseJobBody, parseJobPatch, presentJob, startCollectJob, updateJob, type CollectJobRow } from "../jobs/collect";
+import { insertJob, loadScheduleOverview, parseJobBody, parseJobPatch, presentJob, startCollectJob, updateJob, type CollectJobRow } from "../jobs/collect";
 import { startManualRun } from "../schedule";
 
 const EXCEL_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
@@ -472,15 +472,11 @@ export function createApp(): Hono<{ Bindings: Env; Variables: AppVars }> {
   app.get("/api/status", async (c) => {
     const settings = await loadSettings(c.env.DB);
     const now = new Date();
-    const decision = decideSchedule(now, {
-      timeZone: settings.timeZone,
-      scheduleHour: settings.scheduleHour,
-      windowHours: settings.windowHours,
-    });
+    const overview = await loadScheduleOverview(c.env.DB, settings, now);
     const schedule = {
       timeZone: settings.timeZone,
-      scheduleHour: settings.scheduleHour,
-      windowHours: settings.windowHours,
+      scheduleHour: overview.scheduleHour,
+      windowHours: overview.windowHours,
     };
     const today = closedWindow(now, schedule, 0);
     const yesterday = closedWindow(now, schedule, 1);
@@ -532,11 +528,11 @@ export function createApp(): Hono<{ Bindings: Env; Variables: AppVars }> {
       email: c.get("email"),
       timezone: settings.timeZone,
       utcOffset: utcOffsetLabel(now, settings.timeZone),
-      scheduleHour: settings.scheduleHour,
-      windowHours: settings.windowHours,
+      scheduleHour: overview.scheduleHour,
+      windowHours: overview.windowHours,
       batchSize: settings.batchSize,
-      nextRun: decision.nextRun.toISOString(),
-      lastSlot: decision.slotKey,
+      nextRun: overview.nextRun ? overview.nextRun.toISOString() : null,
+      lastSlot: overview.slotKey,
       countries: countries.results.map((country) => {
         const row = country as { id: string; name: string; code: string; enabled: number };
         return {
@@ -980,6 +976,7 @@ export function createApp(): Hono<{ Bindings: Env; Variables: AppVars }> {
   app.get("/api/records", async (c) => {
     try {
       const settings = await loadSettings(c.env.DB);
+      const schedule = await loadScheduleOverview(c.env.DB, settings);
       const query = buildRecordListQuery({
         view: c.req.query("view"),
         countryId: c.req.query("countryId"),
@@ -1001,8 +998,8 @@ export function createApp(): Hono<{ Bindings: Env; Variables: AppVars }> {
         offset: c.req.query("offset"),
       }, {
         timeZone: settings.timeZone,
-        scheduleHour: settings.scheduleHour,
-        windowHours: settings.windowHours,
+        scheduleHour: schedule.scheduleHour,
+        windowHours: schedule.windowHours,
       });
       const rows = await c.env.DB.prepare(
         `${RECORD_LIST_SELECT} WHERE ${query.where} ORDER BY ${query.orderBy} LIMIT ? OFFSET ?`,
@@ -1093,10 +1090,11 @@ export function createApp(): Hono<{ Bindings: Env; Variables: AppVars }> {
       const body = await readJson(c.req.raw);
       if (body.confirm !== true) throw new Error("请确认后再删除符合筛选的记录");
       const settings = await loadSettings(c.env.DB);
+      const schedule = await loadScheduleOverview(c.env.DB, settings);
       const query = buildRecordListQuery(recordListInputFromBody(body), {
         timeZone: settings.timeZone,
-        scheduleHour: settings.scheduleHour,
-        windowHours: settings.windowHours,
+        scheduleHour: schedule.scheduleHour,
+        windowHours: schedule.windowHours,
       });
       const { deleted, hasMore } = await hideRecordsMatching(c.env.DB, query.where, query.binds);
       if (deleted === 0) return c.json({ deleted: 0, hasMore, excel: false, excelError: null });
@@ -1196,8 +1194,14 @@ export function createApp(): Hono<{ Bindings: Env; Variables: AppVars }> {
   });
 
   app.get("/api/jobs", async (c) => {
-    const rows = await c.env.DB.prepare("SELECT * FROM collect_jobs ORDER BY name, created_at").all<CollectJobRow>();
-    return c.json({ jobs: rows.results.map(presentJob) });
+    const [rows, settings] = await Promise.all([
+      c.env.DB.prepare("SELECT * FROM collect_jobs ORDER BY CASE WHEN country_ids = '[]' THEN 0 ELSE 1 END, kind DESC, schedule_hour ASC, name ASC, created_at ASC").all<CollectJobRow>(),
+      loadSettings(c.env.DB),
+    ]);
+    return c.json({
+      jobs: rows.results.map(presentJob),
+      timeZone: settings.timeZone,
+    });
   });
 
   app.post("/api/jobs", async (c) => {

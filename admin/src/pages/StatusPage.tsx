@@ -76,7 +76,7 @@ interface Detail {
   issues: Array<Record<string, unknown> & { id: string; source: string; matched_target: string; translation_error: string | null; relevance_error: string | null }>;
 }
 interface Overview {
-  timezone: string; utcOffset: string; nextRun: string; scheduleHour: number; windowHours: number;
+  timezone: string; utcOffset: string; nextRun: string | null; scheduleHour: number; windowHours: number;
   stuckBatches: number; runs: Run[];
   countries: Array<Record<string, unknown> & { id: string; name: string; today: number; yesterday: number; total: number }>;
   sources: Record<string, Record<string, unknown> & { label: string; enabled: boolean; configured: boolean; lastStatus: string | null; lastError: string | null }>;
@@ -421,7 +421,7 @@ export function StatusPage() {
         <VStack gap={4}>
           <DialogHeader title="运行环境" onOpenChange={setEnvironmentOpen} />
           {overview ? <>
-            <Text type="body">{`下次运行 ${time(overview.nextRun)} · ${zone}`}</Text>
+            <Text type="body">{overview.nextRun ? `下次运行 ${time(overview.nextRun)} · ${zone}` : `暂无已启用的定时任务 · ${zone}`}</Text>
             <Table density="compact" idKey="label" data={Object.values(overview.sources)} columns={[
               { width: proportional(1), key: "label", header: "来源" },
               { width: proportional(1), key: "enabled", header: "启用", renderCell: (row) => row.enabled ? "是" : "否" },

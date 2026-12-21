@@ -440,7 +440,7 @@ describe("收尾死锁", () => {
       slot_key: string;
     }>;
     expect(runs.map((run) => run.status)).toEqual(["incomplete", "running"]);
-    expect(runs[1]?.slot_key).toBe("2026-10-26T10");
+    expect(runs[1]?.slot_key).toBe("job:default-daily:2026-10-26T10");
     expect(sqlite.prepare("SELECT status FROM batches WHERE id = ?").get("batch-x")).toEqual({ status: "cancelled" });
     expect(sent.some((message) => message.type === "batch" && message.runId === runs[1]?.id)).toBe(true);
     expect(sqlite.prepare("SELECT COUNT(*) AS n FROM email_log").get()).toEqual({ n: 0 });
@@ -599,7 +599,7 @@ describe("收尾死锁", () => {
       status: string;
       slot_key: string;
     }>;
-    expect(runs.map((run) => run.slot_key)).toEqual(["2026-10-25T10", "2026-10-26T10"]);
+    expect(runs.map((run) => run.slot_key)).toEqual(["2026-10-25T10", "job:default-daily:2026-10-26T10"]);
     expect(runs[1]?.status).toBe("running");
     expect(sent.some((message) => message.type === "batch" && message.runId === runs[1]?.id)).toBe(true);
   });
