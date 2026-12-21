@@ -876,6 +876,7 @@ async function storeCollected(env: Env, input: {
         relevanceScore,
         relevanceThreshold: input.settings.relevanceThreshold,
         relevant,
+        dropLowRelevance: input.settings.dropLowRelevance,
       });
       if (admission.action === "drop") {
         countReason(admission.excludeReason ?? "admission_drop");
@@ -1457,6 +1458,7 @@ export async function processBatch(env: Env, runId: string, batchId: string): Pr
         relevanceScore,
         relevanceThreshold: settings.relevanceThreshold,
         relevant,
+        dropLowRelevance: settings.dropLowRelevance,
       });
       if (admission.action === "drop") {
         filtered += 1;

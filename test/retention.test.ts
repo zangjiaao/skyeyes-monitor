@@ -66,22 +66,29 @@ function insertRecord(
 describe("数据分级保留与分批清理", () => {
   it("配置校验支持 0 到 365 天，并拒绝非法值", () => {
     const defaults = parseSettings({});
-    expect(defaults.recordRetentionDays).toBe(7);
-    expect(defaults.noiseRetentionDays).toBe(2);
+    expect(defaults.recordRetentionDays).toBe(3);
+    expect(defaults.noiseRetentionDays).toBe(1);
+    expect(defaults.eventRetentionDays).toBe(2);
     expect(defaults.logRetentionDays).toBe(30);
+    expect(defaults.dropLowRelevance).toBe(true);
 
     expect(validateSettingsPatch({
       record_retention_days: "14",
       noise_retention_days: "0",
+      event_retention_days: "3",
       log_retention_days: "90",
+      drop_low_relevance: false,
     })).toEqual({
       record_retention_days: "14",
       noise_retention_days: "0",
+      event_retention_days: "3",
       log_retention_days: "90",
+      drop_low_relevance: "0",
     });
 
     expect(() => validateSettingsPatch({ record_retention_days: "-1" })).toThrow(/有效记录保留天数/);
     expect(() => validateSettingsPatch({ noise_retention_days: "400" })).toThrow(/低相关度/);
+    expect(() => validateSettingsPatch({ event_retention_days: "400" })).toThrow(/采集调试事件/);
     expect(() => validateSettingsPatch({ log_retention_days: "3.5" })).toThrow(/运行日志保留天数/);
   });
 
@@ -119,9 +126,14 @@ describe("数据分级保留与分批清理", () => {
        VALUES ('b-old', 'run-old', 'c1', 'x', 0, '[]', 'done', '2026-10-01T00:00:00.000Z'),
               ('b-new', 'run-recent', 'c1', 'x', 0, '[]', 'done', '2026-11-19T00:00:00.000Z')`,
     ).run();
+    // 3 天前的近期已完成运行应保留，但它的 run_events 超过 eventRetentionDays（2 天）应被提前清理；
+    // 进行中运行的 run_events 即使更早也应保护。
+    insertRun(sqlite, { id: "run-3d", status: "completed", startedAt: "2026-11-17T00:00:00.000Z", finishedAt: "2026-11-17T00:10:00.000Z" });
     sqlite.prepare(
       `INSERT INTO run_events (run_id, type, details_json, created_at)
        VALUES ('run-old', 'done', '{}', '2026-10-01T00:00:00.000Z'),
+              ('run-3d', 'source query request', '{}', '2026-11-17T00:05:00.000Z'),
+              ('run-active', 'source query request', '{}', '2026-10-01T00:05:00.000Z'),
               ('run-recent', 'done', '{}', '2026-11-19T00:00:00.000Z')`,
     ).run();
     sqlite.prepare(
@@ -143,6 +155,7 @@ describe("数据分级保留与分批清理", () => {
     const result = await pruneExpiredData(db, {
       recordRetentionDays: 7,
       noiseRetentionDays: 2,
+      eventRetentionDays: 2,
       logRetentionDays: 30,
     }, { now });
 
@@ -151,7 +164,7 @@ describe("数据分级保留与分批清理", () => {
       expiredRecords: 1,
       runs: 1,
       batches: 1,
-      runEvents: 1,
+      runEvents: 2,
       apiUsage: 1,
       rateEvents: 1,
       emailLog: 1,
@@ -163,9 +176,10 @@ describe("数据分级保留与分批清理", () => {
     const leftMatches = (sqlite.prepare("SELECT record_id FROM x_additional_matches").all() as Array<{ record_id: string }>).map((r) => r.record_id);
     expect(leftMatches).toEqual(["keep-valid"]);
     const leftRuns = (sqlite.prepare("SELECT id FROM runs ORDER BY id").all() as Array<{ id: string }>).map((r) => r.id);
-    expect(leftRuns).toEqual(["run-active", "run-recent"]);
+    expect(leftRuns).toEqual(["run-3d", "run-active", "run-recent"]);
     expect(sqlite.prepare("SELECT COUNT(*) AS n FROM batches").get()).toEqual({ n: 1 });
-    expect(sqlite.prepare("SELECT COUNT(*) AS n FROM run_events").get()).toEqual({ n: 1 });
+    const leftEventRuns = (sqlite.prepare("SELECT run_id FROM run_events ORDER BY run_id").all() as Array<{ run_id: string }>).map((r) => r.run_id);
+    expect(leftEventRuns).toEqual(["run-active", "run-recent"]);
     expect(sqlite.prepare("SELECT COUNT(*) AS n FROM api_usage").get()).toEqual({ n: 1 });
     expect(sqlite.prepare("SELECT COUNT(*) AS n FROM rate_events").get()).toEqual({ n: 1 });
     expect(sqlite.prepare("SELECT COUNT(*) AS n FROM email_log").get()).toEqual({ n: 1 });
@@ -189,6 +203,7 @@ describe("数据分级保留与分批清理", () => {
     const disabled = await pruneExpiredData(db, {
       recordRetentionDays: 0,
       noiseRetentionDays: 0,
+      eventRetentionDays: 0,
       logRetentionDays: 0,
     }, { now });
     expect(disabled.expiredRecords).toBe(0);
@@ -197,6 +212,7 @@ describe("数据分级保留与分批清理", () => {
     const first = await pruneExpiredData(db, {
       recordRetentionDays: 7,
       noiseRetentionDays: 2,
+      eventRetentionDays: 2,
       logRetentionDays: 30,
     }, { now, chunkSize: 3, maxRecords: 5 });
     expect(first.expiredRecords).toBe(5);
@@ -205,6 +221,7 @@ describe("数据分级保留与分批清理", () => {
     const second = await pruneExpiredData(db, {
       recordRetentionDays: 7,
       noiseRetentionDays: 2,
+      eventRetentionDays: 2,
       logRetentionDays: 30,
     }, { now, chunkSize: 3, maxRecords: 5 });
     expect(second.expiredRecords).toBe(5);
@@ -213,6 +230,7 @@ describe("数据分级保留与分批清理", () => {
     const third = await pruneExpiredData(db, {
       recordRetentionDays: 7,
       noiseRetentionDays: 2,
+      eventRetentionDays: 2,
       logRetentionDays: 30,
     }, { now, chunkSize: 3, maxRecords: 5 });
     expect(third.expiredRecords).toBe(1);

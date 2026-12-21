@@ -43,9 +43,10 @@ const FIELDS = [
   ["relevance_threshold", "相关度阈值 0–100，低于此分数不进 Excel/邮件，0 表示不因分数排除"],
   ["exclude_words", "排除词，逗号或换行分隔"],
   ["blocked_accounts", "屏蔽账号或站点域名，逗号分隔"],
-  ["record_retention_days", "有效记录保留天数（默认 7，0 表示不自动清理；每轮 Excel 仍保留在 R2 和邮件）"],
-  ["noise_retention_days", "低相关度、时间不明与已删记录保留天数（默认 2，0 表示不单独提前清理）"],
-  ["log_retention_days", "运行记录、批次与日志保留天数（默认 30，0 表示不自动清理）"],
+  ["record_retention_days", "有效记录保留天数（默认 3，0 表示不自动清理；每轮 Excel 仍保留在 R2 和邮件）"],
+  ["noise_retention_days", "低相关度、时间不明与已删记录保留天数（默认 1，0 表示不单独提前清理）"],
+  ["event_retention_days", "采集调试事件（run_events）保留天数（默认 2，0 表示随运行记录一起清理）"],
+  ["log_retention_days", "运行摘要、批次、用量与发信记录保留天数（默认 30，0 表示不自动清理）"],
 ] as const;
 
 export function SettingsPage() {
@@ -109,6 +110,7 @@ export function SettingsPage() {
         <CheckboxInput label="发送每日邮件" value={flag("email_enabled")} onChange={(checked) => setValues({ ...values, email_enabled: checked ? "1" : "0" })} />
         <CheckboxInput label="排除转推" value={flag("exclude_retweets")} onChange={(checked) => setValues({ ...values, exclude_retweets: checked ? "1" : "0" })} />
         <CheckboxInput label="排除广告" value={flag("exclude_ads")} onChange={(checked) => setValues({ ...values, exclude_ads: checked ? "1" : "0" })} />
+        <CheckboxInput label="低相关度不入库" value={flag("drop_low_relevance")} onChange={(checked) => setValues({ ...values, drop_low_relevance: checked ? "1" : "0" })} />
       </HStack>
       <Selector
         label="解读服务"
