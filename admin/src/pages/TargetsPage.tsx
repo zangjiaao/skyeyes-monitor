@@ -3,12 +3,12 @@ import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
 import { Heading, Text } from "@astryxdesign/core/Text";
-import { HStack, VStack } from "@astryxdesign/core/Layout";
+import { HStack, Layout, LayoutContent, LayoutFooter, VStack } from "@astryxdesign/core/Layout";
 import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
 import { MultiSelector } from "@astryxdesign/core/MultiSelector";
 import { RadioList, RadioListItem } from "@astryxdesign/core/RadioList";
 import { Selector } from "@astryxdesign/core/Selector";
-import { Table } from "@astryxdesign/core/Table";
+import { Table, pixel, proportional } from "@astryxdesign/core/Table";
 import { TextArea } from "@astryxdesign/core/TextArea";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { api } from "../api";
@@ -462,24 +462,27 @@ export function TargetsPage() {
         idKey="id"
         data={targets}
         columns={[
-          { key: "kind", header: "类型" },
-          { key: "name", header: "显示名" },
+          { key: "kind", header: "类型", width: pixel(108) },
+          { key: "name", header: "显示名", width: proportional(6, { minWidth: 120 }) },
           {
             key: "terms",
             header: "检索词",
+            width: proportional(13, { minWidth: 200 }),
             renderCell: (row) => (row.terms || row.query).split(/\r?\n/).filter(Boolean).join(" · "),
           },
           {
             key: "exclude_terms",
             header: "排除词",
+            width: proportional(5, { minWidth: 96 }),
             renderCell: (row) => row.exclude_terms?.split(/\r?\n/).filter(Boolean).join(" · ") || "—",
           },
-          { key: "match_mode", header: "匹配方式", renderCell: (row) => row.kind === "handle" ? "作者账号" : matchModeLabel(row.match_mode) },
-          { key: "case_sensitive", header: "区分大小写", renderCell: (row) => (row.case_sensitive ? "是" : "否") },
-          { key: "enabled", header: "启用", renderCell: (row) => (row.enabled ? "是" : "否") },
+          { key: "match_mode", header: "匹配方式", width: pixel(140), renderCell: (row) => row.kind === "handle" ? "作者账号" : matchModeLabel(row.match_mode) },
+          { key: "case_sensitive", header: "区分大小写", width: pixel(100), renderCell: (row) => (row.case_sensitive ? "是" : "否") },
+          { key: "enabled", header: "启用", width: pixel(64), renderCell: (row) => (row.enabled ? "是" : "否") },
           {
             key: "actions",
             header: "操作",
+            width: pixel(188),
             renderCell: (row) => (
               <HStack gap={1}>
                 <Button
@@ -569,91 +572,105 @@ export function TargetsPage() {
           if (!open) closeTargetDialog();
         }}
       >
-        <VStack gap={3}>
-          <DialogHeader
-            title={editingId ? "编辑目标" : "添加目标"}
-            onOpenChange={(open) => {
-              if (!open) closeTargetDialog();
-            }}
-          />
-          {targetError ? <Banner status="error" title="无法保存目标" description={targetError} /> : null}
-          <Selector
-            label="分组"
-            value={countryId}
-            onChange={setCountryId}
-            options={countries.map((country) => ({ value: country.id, label: `${country.name} (${country.code})` }))}
-            placeholder="选择分组"
-            isDisabled={Boolean(editingId) || savingTarget}
-          />
-          <HStack gap={2}>
-            <Selector label="类型" value={kind} onChange={setKind} options={KINDS} isDisabled={savingTarget} />
-            <TextInput label="显示名" value={targetName} onChange={setTargetName} description="日报里看到的名称" isDisabled={savingTarget} />
-          </HStack>
-          <RadioList
-            label="匹配方式"
-            value={matchMode}
-            onChange={setMatchMode}
-            isDisabled={kind === "handle" || savingTarget}
-            disabledMessage="X 账号目标按作者账号匹配"
-            description="每行是一条条件，多行之间任一条件命中即可。新闻按接口返回的标题、摘要校验。"
-          >
-            <RadioListItem
-              value="phrase"
-              label="连续短语"
-              description="例如 Taiwan Japan，要求两个词按此顺序连续出现。适合人名、机构全称。"
+        <Layout
+          header={(
+            <DialogHeader
+              title={editingId ? "编辑目标" : "添加目标"}
+              onOpenChange={(open) => {
+                if (!open) closeTargetDialog();
+              }}
             />
-            <RadioListItem
-              value="all_words"
-              label="全部词同时出现"
-              description="同一行用空格分隔词。例如 Taiwan Japan 可命中 Japan strengthens ties with Taiwan。"
-            />
-            <RadioListItem
-              value="any_word"
-              label="至少一个词"
-              description="例如 Taiwan Japan，出现 Taiwan 或 Japan 即入库。适合先多留线索，再交给相关度筛。"
-            />
-            <RadioListItem
-              value="unfiltered"
-              label="保留全部检索结果"
-              description="仍用这些词去检索，但不再按标题或摘要丢掉结果。搜索引擎返回的都会入库，再由相关度判断。"
-            />
-          </RadioList>
-          <TextArea
-            label="检索词"
-            rows={5}
-            value={terms}
-            onChange={setTerms}
-            isDisabled={savingTarget}
-            description={termsHint(kind, matchMode)}
-          />
-          <TextArea
-            label="排除词"
-            rows={3}
-            value={excludeTerms}
-            onChange={setExcludeTerms}
-            isDisabled={savingTarget}
-            description="可选，一行一条。命中则丢弃，例如 Biologics License、bla bla。"
-          />
-          <TextArea
-            label="背景说明"
-            rows={3}
-            value={description}
-            onChange={setDescription}
-            isDisabled={savingTarget}
-            description="可选，最多 800 字。DeepSeek 打分时会读这段说明。背景为空时，分数主要看显示名和检索词，分组名称不参与。"
-          />
-          <CheckboxInput
-            label="英文短语区分大小写"
-            value={caseSensitive}
-            onChange={setCaseSensitive}
-            isDisabled={savingTarget}
-            description="2 到 5 个字母的缩写始终区分大小写。这个开关作用于更长的英文短语。"
-          />
-          <HStack gap={2}>
-            <Button label={editingId ? "保存修改" : "添加目标"} variant="primary" isLoading={savingTarget} onClick={saveTarget} />
-            <Button label="取消" variant="secondary" isDisabled={savingTarget} onClick={closeTargetDialog} />
-          </HStack>
-        </VStack>
+          )}
+          content={(
+            <LayoutContent>
+              <VStack gap={3}>
+                <Selector
+                  label="分组"
+                  value={countryId}
+                  onChange={setCountryId}
+                  options={countries.map((country) => ({ value: country.id, label: `${country.name} (${country.code})` }))}
+                  placeholder="选择分组"
+                  isDisabled={Boolean(editingId) || savingTarget}
+                />
+                <HStack gap={2}>
+                  <Selector label="类型" value={kind} onChange={setKind} options={KINDS} isDisabled={savingTarget} />
+                  <TextInput label="显示名" value={targetName} onChange={setTargetName} description="日报里看到的名称" isDisabled={savingTarget} />
+                </HStack>
+                <RadioList
+                  label="匹配方式"
+                  value={matchMode}
+                  onChange={setMatchMode}
+                  isDisabled={kind === "handle" || savingTarget}
+                  disabledMessage="X 账号目标按作者账号匹配"
+                  description="每行是一条条件，多行之间任一条件命中即可。新闻按接口返回的标题、摘要校验。"
+                >
+                  <RadioListItem
+                    value="phrase"
+                    label="连续短语"
+                    description="例如 Taiwan Japan，要求两个词按此顺序连续出现。适合人名、机构全称。"
+                  />
+                  <RadioListItem
+                    value="all_words"
+                    label="全部词同时出现"
+                    description="同一行用空格分隔词。例如 Taiwan Japan 可命中 Japan strengthens ties with Taiwan。"
+                  />
+                  <RadioListItem
+                    value="any_word"
+                    label="至少一个词"
+                    description="例如 Taiwan Japan，出现 Taiwan 或 Japan 即入库。适合先多留线索，再交给相关度筛。"
+                  />
+                  <RadioListItem
+                    value="unfiltered"
+                    label="保留全部检索结果"
+                    description="仍用这些词去检索，但不再按标题或摘要丢掉结果。搜索引擎返回的都会入库，再由相关度判断。"
+                  />
+                </RadioList>
+                <TextArea
+                  label="检索词"
+                  rows={5}
+                  value={terms}
+                  onChange={setTerms}
+                  isDisabled={savingTarget}
+                  description={termsHint(kind, matchMode)}
+                />
+                <TextArea
+                  label="排除词"
+                  rows={3}
+                  value={excludeTerms}
+                  onChange={setExcludeTerms}
+                  isDisabled={savingTarget}
+                  description="可选，一行一条。命中则丢弃，例如 Biologics License、bla bla。"
+                />
+                <TextArea
+                  label="背景说明"
+                  rows={3}
+                  value={description}
+                  onChange={setDescription}
+                  isDisabled={savingTarget}
+                  description="可选，最多 800 字。DeepSeek 打分时会读这段说明。背景为空时，分数主要看显示名和检索词，分组名称不参与。"
+                />
+                <CheckboxInput
+                  label="英文短语区分大小写"
+                  value={caseSensitive}
+                  onChange={setCaseSensitive}
+                  isDisabled={savingTarget}
+                  description="2 到 5 个字母的缩写始终区分大小写。这个开关作用于更长的英文短语。"
+                />
+              </VStack>
+            </LayoutContent>
+          )}
+          footer={(
+            <LayoutFooter hasDivider>
+              <VStack gap={3}>
+                {targetError ? <Banner status="error" title="无法保存目标" description={targetError} /> : null}
+                <HStack gap={2}>
+                  <Button label={editingId ? "保存修改" : "添加目标"} variant="primary" isLoading={savingTarget} onClick={saveTarget} />
+                  <Button label="取消" variant="secondary" isDisabled={savingTarget} onClick={closeTargetDialog} />
+                </HStack>
+              </VStack>
+            </LayoutFooter>
+          )}
+        />
       </Dialog>
       <Dialog
         isOpen={importOpen}

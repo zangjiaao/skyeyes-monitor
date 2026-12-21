@@ -112,7 +112,6 @@ export function verifyHit(input: {
 
 export function assertTermList(terms: string[], label: string, allowEmpty = false): string[] {
   if (!allowEmpty && terms.length === 0) throw new Error(`${label}不能为空`);
-  if (terms.length > 30) throw new Error(`${label}最多 30 个`);
   for (const term of terms) {
     if (term.length > 200) throw new Error(`${label}每一项不能超过 200 字`);
   }
