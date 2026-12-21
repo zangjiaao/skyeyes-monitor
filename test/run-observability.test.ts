@@ -41,7 +41,7 @@ function harness() {
   const sent: Array<{ type: string; runId: string; batchId?: string }> = [];
   const db = asD1(sqlite);
   const env = {
-    ENVIRONMENT: "development", DB: db, TWITTERAPI_IO_KEY: "not-in-event-log",
+    ENVIRONMENT: "development", DB: db, TWEXAPI_KEY: "not-in-event-log",
     COLLECT_QUEUE: {
       async send(body: typeof sent[number]) { sent.push(body); },
       async sendBatch(messages: Iterable<{ body: typeof sent[number] }>) { for (const message of messages) sent.push(message.body); },
@@ -61,7 +61,7 @@ describe("任务执行记录", () => {
     for (const [key, value] of Object.entries({ google_news_enabled: "0", ai_enabled: "0", translation_enabled: "0", relevance_enabled: "0" })) {
       h.sqlite.prepare("INSERT OR REPLACE INTO settings VALUES (?, ?)").run(key, value);
     }
-    globalThis.fetch = async () => Response.json({ tweets: [
+    globalThis.fetch = async () => Response.json({ data: [
       { id: "short", text: "示例关键词乙", createdAt: "2026-11-05T09:00:00Z" },
     ], has_next_page: false });
     const result = await start(h);
@@ -72,6 +72,8 @@ describe("任务执行记录", () => {
     const body = await response.json() as any;
     expect(body.run.scope.countries).toEqual([{ id: "country_demo_beta", name: "示例国家乙" }]);
     expect(body.run.progress).toMatchObject({ queriesDone: 1, queriesTotal: 1, received: 1, fetched: 1, filtered: 1 });
+    expect(body.run.progress.estimatedCredits).toBe(15);
+    expect(body.batches[0]).not.toHaveProperty("resume_json");
     expect(body.batches[0].activity.label).toBe("已完成");
     const events = await (await h.app.request(`/api/runs/${result.runId}/events`, {}, h.env, h.ctx)).json() as any;
     expect(events.events.map((event: any) => event.type)).toContain("source query request");

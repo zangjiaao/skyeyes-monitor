@@ -10,7 +10,10 @@ const RECORD_COLUMNS = `id, source, url, country_name, matched_target, matched_t
               relevance_score, relevance_error, ai_summary, ai_reason, ai_event_type, ai_mentions, ai_provider, news_edition,
               exclude_reason, is_spam, time_status`;
 
-export const RECORD_LIST_SELECT = `SELECT ${RECORD_COLUMNS} FROM records`;
+export const RECORD_LIST_SELECT = `SELECT ${RECORD_COLUMNS},
+  (SELECT group_concat(target_name || '（' || term || '）', '、')
+     FROM x_additional_matches WHERE record_id = records.id) AS other_matches
+  FROM records`;
 
 export interface RecordListInput {
   view?: string;

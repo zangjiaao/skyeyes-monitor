@@ -109,14 +109,14 @@ describe("每个目标、每条检索词有自己的页数", () => {
       countryName: "巴基斯坦",
       apiKey: "test-key",
       maxPages: 2,
-      fetchImpl: async (input) => {
-        const url = new URL(String(input));
-        const query = url.searchParams.get("query") ?? "";
+      groupX: false,
+      fetchImpl: async (_, init) => {
+        const [query] = JSON.parse(String(init?.body)).searchTerms;
         queries.push(query);
         const term = query.startsWith('"') ? query.slice(1, query.indexOf('"', 1)) : "BLF";
         const id = String(queries.length);
         return page({
-          tweets: [{
+          data: [{
             id,
             text: `update ${term}`,
             url: `https://x.com/a/status/${id}`,

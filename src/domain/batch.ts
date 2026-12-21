@@ -67,8 +67,17 @@ export function buildXTermQuery(
   window: TimeWindow,
   options?: { excludeRetweets?: boolean },
 ): string {
-  const clause = clauseForTerm(target, term);
-  if (!clause) return "";
+  return buildXQuery(target, [term], window, options);
+}
+
+export function buildXQuery(
+  target: QueryTarget, terms: string[], window: TimeWindow, options?: { excludeRetweets?: boolean },
+): string {
+  const clauses = terms.map((term) => clauseForTerm(target, term)).filter(Boolean);
+  if (!clauses.length) return "";
+  const clause = clauses.length === 1 ? clauses[0] : "(" + clauses.map((item) =>
+    target.matchMode === "all_words" ? "(" + item + ")" : item,
+  ).join(" OR ") + ")";
   const since = Math.floor(window.start.getTime() / 1000);
   const until = Math.floor(window.end.getTime() / 1000);
   const parts = [clause, ...excludeClauses(target), `since_time:${since}`, `until_time:${until}`];

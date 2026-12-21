@@ -8,6 +8,7 @@ export interface DigestCountry {
 
 export interface DigestInput {
   incomplete: boolean;
+  reportWindowX?: boolean;
   windowStart: string;
   windowEnd: string;
   timeZone: string;
@@ -50,11 +51,12 @@ export const MISSING_SITE_URL_LINE =
 
 function excelLine(input: DigestInput): string {
   const total = input.countries.reduce((sum, country) => sum + country.added, 0);
-  if (total === 0) return "本轮时间窗口内没有新增，因此没有附件。";
-  if (input.attached) return "本轮新增在附件 Excel 里。";
-  if (input.downloadUrl) return `本轮新增请下载: ${input.downloadUrl}`;
-  if (input.attachmentOmitted) return "本轮新增超过邮件附件上限，未附上文件。请到管理后台的数据页按分组查看。";
-  return MISSING_SITE_URL_LINE;
+  if (total === 0) return input.reportWindowX ? "本轮窗口内没有可投递记录，因此没有附件。" : "本轮时间窗口内没有新增，因此没有附件。";
+  const label = input.reportWindowX ? "本轮记录" : "本轮新增";
+  if (input.attached) return `${label}在附件 Excel 里。`;
+  if (input.downloadUrl) return `${label}请下载: ${input.downloadUrl}`;
+  if (input.attachmentOmitted) return `${label}超过邮件附件上限，未附上文件。请到管理后台的数据页按分组查看。`;
+  return MISSING_SITE_URL_LINE.replace("本轮新增", label);
 }
 
 function formatWindowInstant(iso: string, timeZone: string): string {
@@ -80,10 +82,11 @@ export function buildDigest(input: DigestInput): { subject: string; text: string
     `窗口: ${formatWindowInstant(input.windowStart, input.timeZone)} 至 ${formatWindowInstant(input.windowEnd, input.timeZone)}（${zoneLabel}）`,
     `窗口内实际发布且通过过滤: ${total}`,
     "",
-    ...input.countries.map((country) => `- ${country.name}: 新增 ${country.added}${sourceSuffix(country.bySource)}`),
+    ...input.countries.map((country) => `- ${country.name}: ${input.reportWindowX ? "共" : "新增"} ${country.added}${sourceSuffix(country.bySource)}`),
     "",
     `失败批次: ${input.failedBatches}`,
     input.incomplete ? "本轮仍有批次未完成，已发送目前收集到的内容。" : "本轮批次已全部结束。",
+    ...(input.reportWindowX ? ["X 包含窗口内提前采集的记录，其他来源只计本轮新增。"] : []),
     excelLine(input),
   ];
   if (input.notes) lines.push("", input.notes);

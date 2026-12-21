@@ -1,7 +1,7 @@
 export const X_QPS_MIN = 0.1;
 export const X_QPS_MAX = 20;
-export const X_QPS_DEFAULT = 0.2;
-export const X_RATE_SLOT = "twitterapi.io";
+export const X_QPS_DEFAULT = 0.1;
+export const X_RATE_SLOT = "twexapi.io";
 export const GDELT_RATE_SLOT = "gdelt";
 export const GOOGLE_NEWS_RATE_SLOT = "google_news";
 export const GDELT_MIN_INTERVAL_SEC_DEFAULT = 6;
@@ -141,7 +141,7 @@ export async function reserveXSlot(db: D1Database, qps: number, nowMs = Date.now
      RETURNING next_at_ms`,
   ).bind(nowMs, intervalMs, X_RATE_SLOT).first<{ next_at_ms: number }>();
   if (!row) {
-    throw new Error("twitterapi.io 限速表不存在，请先执行数据库迁移");
+    throw new Error("twexapi.io 限速表不存在，请先执行数据库迁移");
   }
   return row.next_at_ms - intervalMs;
 }

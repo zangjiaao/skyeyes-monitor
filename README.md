@@ -13,7 +13,7 @@
 - `migrations/`：D1 表结构和占位种子
 - `.github/workflows/ci.yml`：PR 上做类型检查、测试和构建；推到 `main` 后应用 D1 迁移并 `wrangler deploy`。`wrangler.jsonc` 里 `preview_urls` 为 false，部署不会生成版本预览地址。
 
-数据源实现 `search(targets, window) -> 统一记录`。现在有 X（twitterapi.io）、Google News RSS、GDELT。Reddit / Telegram 以后按同一接口加。
+数据源实现 `search(targets, window) -> 统一记录`。现在有 X（TwexAPI）、Google News RSS、GDELT。Reddit / Telegram 以后按同一接口加。
 
 ## 你必须手工完成的步骤
 
@@ -83,12 +83,15 @@ Cloudflare Queues 的 `sendBatch` 一次最多 **100 条**，请求体最多 **2
 
 ### 6. 准备 X 和网页数据源
 
-- 在 [twitterapi.io](https://twitterapi.io/) 申请 API key。采集用的是 `GET /twitter/tweet/advanced_search`，时间范围用 `since_time` / `until_time`（Unix 秒）。每个目标单独查询，目标里的每条检索词再各发一次请求（短语加引号，账号用 `from:`），并带上该目标的排除词。高流量的短词不会占掉其他词的页数。`x_max_pages` 是**每条检索词**最多翻多少页。
-- twitterapi.io 按账号限制每秒请求数（[QPS 说明](https://twitterapi.io/qps-limits)）。从未付费的账号是 **0.2 次/秒**（每 5 秒 1 次），付费账号最高 **20 次/秒**。后台配置项 `x_qps` 默认 **0.2**。所有发往 twitterapi.io 的请求，包括同一查询的翻页，都按这个速率占用 D1 里的一个时间槽，并在这条 X 链的同一次调用里等待。新闻链不占这个槽。充值之后在后台「配置」里把「X 每秒请求数」调高即可，例如 `10`，不用重新部署。同时跑几条来源链用 `queue_concurrency`。
-- 接口返回 429 时会读取 `Retry-After`。等待不超过 20 秒、且本批次还没为此睡过 3 次，就在当前批次里等待再请求。更长的等待，或没有 `Retry-After` 时的退避（5 秒、10 秒、20 秒，之后封顶 120 秒），会确认当前消息，并按这个延迟另发一条新唤醒。限流和让槽都不算失败，也不占用队列重试次数。状态页的「限流」分别显示 X 和 GDELT 近 24 小时、近 7 日的次数，以及最近几次的 `Retry-After`。
+- 在 [TwexAPI](https://twexapi.io/) 申请密钥并设置 Worker secret `TWEXAPI_KEY`。上线前应用 D1 迁移 0024。迁移会将 X 请求速率重置为每 10 秒一次，请按账号限额调整。切换前应先让旧批次结束。旧服务的游标无法复用。
+- X 采集使用 `POST /twitter/advanced_search/page`，按 Latest 排序，带上 Unix 秒的时间范围、目标排除词和转推过滤。默认逐词查询，过滤共现模式下仅顺序不同的检索词。同一次执行可复用完全相同的查询和游标，每个目标独立验证命中。数据页显示同一帖子另外命中的目标，投递仍按主记录的分组。
+- 试用组合检索时，连续短语每组最多 5 条，全部词共现每组最多 3 条。组内限同一目标，拼接后的查询按 450 个 UTF-8 字节拆分，超长单词条保持原样。账号及其余模式逐条查询。组合被拒绝或仍有非空结果且无法继续翻页时拆回逐词。上游可能返回不同的结果集，建议先对照实际命中 ID。
+- 每次请求都要在 D1 预留时间槽。空页仍有下一页时以相同游标再确认一次，若仍不确定则提示覆盖待确认。仅在成功入库并明确没有后续页时记录完整覆盖区间。启用增量时按目标、检索词、规则及窗口检查已覆盖范围，保留 30 分钟重叠。新词、条件变化或时间缺口会从所需窗口开始查。遇到上游持续给出游标时，节费效果有限。
+- 状态页按上游原始返回量估算积分，空页按一条计费。请求数减少的比例不能直接用来推算节省的积分，详见 [TwexAPI 计费说明](https://docs.twexapi.io/guides/pricing)。
+- X 接口返回 429 或 503 时会读取 `Retry-After`。等待不超过 20 秒、且本批次还没为此睡过 3 次，就在当前批次里等待再请求。更长的等待，或没有 `Retry-After` 时的退避（5 秒、10 秒、20 秒，之后封顶 120 秒），会确认当前消息，并按这个延迟另发一条新唤醒。限流和让槽都不算失败，也不占用队列重试次数。状态页的「限流」分别显示 X 和 GDELT 近 24 小时、近 7 日的次数，以及最近几次的 `Retry-After`。
 - Google News RSS 和 GDELT 不需要密钥。Google News 必须带版本参数，不写 `hl` / `gl` / `ceid` 并不是全部语言。默认查 `en-US`（`hl=en-US&gl=US&ceid=US:en`）和 `zh-CN`（`hl=zh-CN&gl=CN&ceid=CN:zh-Hans`）。后台「Google News 版本」可以再加 `en-PK`、`ar`（沙特阿拉伯语版 `SA:ar`）、`ar-EG` 等，最多 8 个。每个目标的每条检索词会对每个版本各请求一次，再按链接和标题合并。记录上会留下版本，例如 `en-US`。日期仍是 `after` / `before` 的按天过滤，入库时还要过统一的时间窗口。
 - GDELT DOC API 大约每 5 秒只能请求一次。配置项 `gdelt_min_interval_sec` 默认 6 秒，占 D1 里名为 `gdelt` 的时间槽。同一个目标的多条检索词会合成一条 OR 查询（大约 450 字以内），再在本地按最长命中的词归因，排除词仍然生效。遇到 429 或 503 时读取 `Retry-After`，没有响应头就按 30 秒、60 秒、120 秒退避，记一条警告而不是错误。Google News 另有 `google_news_min_interval_sec`，默认 1 秒，设为 0 表示不再额外限速。
-- 后台可以分别开关 X、Google News、GDELT。没配 `TWITTERAPI_IO_KEY` 时，X 会显示为未配置，对应批次会失败并出现在状态页，不会把密钥打进日志以外的页面。
+- 后台可分别开关 X、Google News、GDELT。启用 X 但未配置 `TWEXAPI_KEY` 时，对应批次会失败，状态页会显示未配置。
 
 ### 7. 准备发信
 
@@ -111,7 +114,9 @@ Cloudflare Queues 的 `sendBatch` 一次最多 **100 条**，请求体最多 **2
 2. 后台把邮件服务设为 `cloudflare`，发件人必须是这个域名上的地址，例如 `skyeyes@yourdomain.com`。
 3. Worker 使用 `send_email` 绑定，不需要单独的邮件 API key。当前绑定没有收件人白名单，因此只有能进后台的人可以改收件人。请先接上 Access。
 
-每日邮件正文只写窗口（按配置时区）、各分组的新增条数（来源不多时附上各来源条数）、失败批次数和是否部分完成，再加一行说明附件是**本轮新增**。正文不列原文、摘要或译文。同一轮运行最多成功发出一封日报：发送前原子写入 `runs.email_sent_at`，收割或下一小时的截止收尾不会再发。只有上一次发送失败才会清掉这一列并允许重试。测试信不受这列限制。本轮新增小于 4MB 时作为附件；更大时这一行改为这一轮文件的下载链接，对象仍在 R2 的 `runs/<运行 id>.xlsx`。这一轮时间窗口内没有新增时，仍然发送统计邮件，正文写明没有附件，不附空表。下载链接要在配置页填写「站点地址」（`app_base_url`，站点的 https 根地址，不要以斜杠结尾）。没填时，正文会请收件人打开配置页填写「站点地址」并保存，并说明文件仍在 R2。
+启用 X 增量检索时，全局定时日报的 X 统计及附件会包含该窗口内已由其他任务提前采集、符合投递条件的记录。手动任务、独立任务和其他来源仍只计算本轮新增。
+
+每日邮件正文只写窗口（按配置时区）、各分组的记录数（来源不多时附上各来源条数）、失败批次数和是否部分完成，再加一行说明附件范围。正文不列原文、摘要或译文。同一轮运行最多成功发出一封日报：发送前原子写入 `runs.email_sent_at`，收割或下一小时的截止收尾不会再发。只有上一次发送失败才会清掉这一列并允许重试。测试信不受这列限制。本轮文件小于 4MB 时作为附件；更大时这一行改为这一轮文件的下载链接，对象仍在 R2 的 `runs/<运行 id>.xlsx`。这一轮时间窗口内没有新增时，仍然发送统计邮件，正文写明没有附件，不附空表。下载链接要在配置页填写「站点地址」（`app_base_url`，站点的 https 根地址，不要以斜杠结尾）。没填时，正文会请收件人打开配置页填写「站点地址」并保存，并说明文件仍在 R2。
 
 后台「发信记录」列出日报和测试信：类型、收件人、主题、成功或失败、错误、服务商返回的邮件编号、附件是附上、下载链接还是没有，以及文件大小。时间按配置时区显示。
 
@@ -124,7 +129,7 @@ Cloudflare Queues 的 `sendBatch` 一次最多 **100 条**，请求体最多 **2
 这些值不要写进 `wrangler.jsonc`、代码或 GitHub 仓库。每条命令都会提示你粘贴，粘贴内容不会出现在命令参数里。
 
 ```bash
-npx wrangler secret put TWITTERAPI_IO_KEY
+npx wrangler secret put TWEXAPI_KEY
 npx wrangler secret put DEEPSEEK_API_KEY
 npx wrangler secret put RESEND_API_KEY
 npx wrangler secret put TEAM_DOMAIN
@@ -133,7 +138,7 @@ npx wrangler secret put POLICY_AUD
 
 | 密钥 | 内容 |
 | --- | --- |
-| `TWITTERAPI_IO_KEY` | twitterapi.io 的 key。不用 X 时可以先不设。 |
+| `TWEXAPI_KEY` | TwexAPI 的 key。不用 X 时可以先不设。 |
 | `DEEPSEEK_API_KEY` | DeepSeek 的 API key。留空时解读会改用 Workers AI，记录不会丢掉。 |
 | `RESEND_API_KEY` | Resend 的 key。只用 Cloudflare Email 时可以先不设。 |
 | `TEAM_DOMAIN` | `https://<团队名>.cloudflareaccess.com`，不要末尾斜杠。 |
@@ -174,7 +179,7 @@ Token 至少需要这些权限：
 - User / User Details / Read
 - User / Memberships / Read
 
-如果部署日志指出还缺某项权限，按日志补上，不要把 Token 写进仓库。Worker 运行时密钥（twitterapi.io、Resend、Access）不要放进 GitHub Secrets，它们只存在于 Worker 的 Wrangler secrets。
+如果部署日志指出还缺某项权限，按日志补上，不要把 Token 写进仓库。Worker 运行时密钥（TwexAPI、Resend、Access）不要放进 GitHub Secrets，它们只存在于 Worker 的 Wrangler secrets。
 
 推到 `main` 时，CI 会执行：
 
@@ -245,11 +250,13 @@ PR 上只跑 `npm run typecheck`、`npm test`、`npm run build`，不会部署�
 | `batch_size` | 12 | 保留的配置。一次运行按来源各发一条采集链，不再用这个数字拆队列消息。 |
 | `timezone` | Asia/Shanghai | 计划窗口、管理端、Excel、邮件里给人看的时间都读这一项。数据库仍存 UTC。改成另一个时区会立刻按新时区重写累计 Excel。表头写成「发布时间（Asia/Shanghai, UTC+8）」这种形式，时区名和偏移都来自当前配置，不写死某一个城市。 |
 | `finalize_deadline_minutes` | 60 | 开始后超过这么久仍未收尾，下一次整点 Cron 会把已经入库的内容发出去，并把运行标为未完成。批次如果提前全部结束，会立刻收尾，不必等到截止。 |
-| `x_qps` | 0.2 | twitterapi.io 每秒请求数。未付费账号保持 0.2；充值后可改为 10，上限 20。改完立即生效。每一次 X 请求（含翻页）都受它限制。 |
+| `x_qps` | 0.1 | TwexAPI 请求速率，翻页和重试都受此限制。 |
+| `x_incremental` | 1 | 复用已完整覆盖的时间段，保留 30 分钟重叠。 |
+| `x_group_search` | 0 | 试用同一目标内的组合检索。结果可能与逐词查询不同。 |
 | `gdelt_min_interval_sec` | 6 | GDELT 两次请求之间的最短间隔，1–300 秒。默认大约每 6 秒 1 次。 |
 | `google_news_min_interval_sec` | 1 | Google News 两次请求之间的最短间隔，0–60 秒。0 表示不再额外限速。 |
 | `subrequest_budget` | 40 | 一次队列调用里，来源抓取和翻译/评分一共最多用多少次子请求。范围 6–45。免费版外部 `fetch` 上限是 50，重定向的每一跳也算，所以默认留出余量。到预算就写入进度并用延迟消息继续，不占用队列的 5 次重试。 |
-| `x_max_pages` | 5 | 每条检索词在 X 上最多翻多少页。同一目标的每条词各自拥有这个额度。推迟后续跑时从上次的页码和 cursor 继续。 |
+| `x_max_pages` | 5 | X 每条查询的页数上限。组合拆回逐词后每条词独立翻页。空页确认会额外请求一次。 |
 | `google_news_editions` | en-US,zh-CN | Google News 版本，逗号或换行分隔。每个版本单独查询。`ar` 表示沙特阿拉伯语版。 |
 | `translation_fallback_model` | @cf/zai-org/glm-4.7-flash | Workers AI 对话模型。只有 DeepSeek 和 m2m100 都没有译成中文时才调用。可在配置页修改。`@cf/google/gemma-3-12b-it` 已于 2026-05-30 停用，保存时会拒绝。没有新迁移，没保存过这项的库用这个默认值。 |
 

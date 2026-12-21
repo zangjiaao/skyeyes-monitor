@@ -136,6 +136,17 @@ describe("按时区显示", () => {
     expect(newYork.text).not.toContain("2026-10-13T02:00:00.000Z");
   });
 
+  it("增量日报说明 X 包含提前采集的记录", () => {
+    const digest = buildDigest({
+      incomplete: false, reportWindowX: true, windowStart: "2026-10-12T16:00:00Z", windowEnd: "2026-10-13T02:00:00Z",
+      timeZone: SHANGHAI, countries: [{ name: "示例分组", added: 3, bySource: { x: 3 } }],
+      failedBatches: 0, downloadUrl: null, attached: true, notes: "",
+    });
+    expect(digest.text).toContain("示例分组: 共 3");
+    expect(digest.text).toContain("X 包含窗口内提前采集的记录");
+    expect(digest.text).toContain("本轮记录在附件 Excel 里");
+  });
+
   it("日报正文只有窗口、分组计数和附件说明", () => {
     const digest = buildDigest({
       incomplete: true,

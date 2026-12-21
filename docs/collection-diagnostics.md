@@ -56,7 +56,7 @@
 | `record_error` | 处理单条记录时异常，另查 `record skipped` |
 
 `inserted` 是新增数据库行数，`added` 是其中可进入日报的行数，`storeOnly` 是其中仅入库的行数。
-`unprocessed > 0` 且 `deferred = true` 表示本页尚未处理完，会重抓这一页；重抓可使 rawItems、去重等计数重复出现，不能把日志简单相加当作唯一新闻总数。
+`unprocessed > 0` 且 `deferred = true` 表示本页尚未处理完，X 在正常推迟时保存本页剩余记录，续跑时先处理这些记录。其他来源可能重抓这一页，重抓可使 rawItems、去重等计数重复出现，不能把日志简单相加当作唯一新闻总数。
 
 例如新分组出现 `rawItems: 10, matchedItems: 10`，随后 `added: 0, reasons: {global_duplicate: 10}`，说明确实查询到了内容，但全部与已有记录重复；应核对旧分组内容归属，而非重试上游接口。
 
@@ -72,3 +72,11 @@
 `source query request` 和后续分页事件包含 `matchMode`。`phrase` 会搜索整段连续短语；`all_words` 会将每行空格分隔的词分别查询，并要求所有词同时出现在本条采集文本中。
 例如针对国家关系的 `Taiwan Japan`，在监测目标里改为「全部词同时出现」后再开始一次指定分组运行。日志的实际查询应从 `"Taiwan Japan"` 变为 `"Taiwan" "Japan"`。
 排除词、时间窗口、相关度及去重规则仍然生效，因此匹配模式修正后新增数也可能为 0，需要继续检查 reasons。
+
+
+### TwexAPI 的费用和覆盖
+
+- `source query cached` 表示同一次执行复用了相同查询页，不增加上游请求和预计积分。每个目标单独进行本地匹配。
+- `estimatedCredits` 依据原始返回量估算。命中数、去重数、入库数不决定这笔费用。最终扣费以服务商为准。
+- `source query skipped` 的原因若为拆分，会改为逐词查询。各词重新翻页，可能产生额外费用。
+- `truncated` 表示达到上限、游标异常或重复空页后仍无法确认该窗口已查完。状态页会计数，增量检索不会跳过这段时间。批次结束只表示执行结束。

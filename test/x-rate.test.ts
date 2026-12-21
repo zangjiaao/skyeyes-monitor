@@ -28,7 +28,7 @@ describe("X 请求速率", () => {
     expect(intervalMsForQps(0.2)).toBe(5000);
     expect(intervalMsForQps(10)).toBe(100);
     expect(intervalMsForQps(20)).toBe(50);
-    expect(intervalMsForQps(Number.NaN)).toBe(5000);
+    expect(intervalMsForQps(Number.NaN)).toBe(10000);
   });
 
   it("后一次调用排在前一次的间隔之后", () => {
@@ -60,8 +60,8 @@ describe("X 请求速率", () => {
     expect(shouldWaitInBatch(21, 0)).toBe(false);
   });
 
-  it("默认 0.2，并拒绝超出 0.1 到 20 的配置", () => {
-    expect(parseSettings({}).xQps).toBe(0.2);
+  it("默认 0.1，并拒绝超出 0.1 到 20 的配置", () => {
+    expect(parseSettings({}).xQps).toBe(0.1);
     expect(parseSettings({ x_qps: "10" }).xQps).toBe(10);
     expect(validateSettingsPatch({ x_qps: "10" }).x_qps).toBe("10");
     expect(validateSettingsPatch({ x_qps: "0.25" }).x_qps).toBe("0.25");
@@ -80,18 +80,17 @@ describe("X 请求速率", () => {
       countryName: "示例",
       apiKey: "test-key",
       maxPages: 2,
-      fetchImpl: async (input) => {
-        const url = String(input);
+      fetchImpl: async (_, init) => {
         hits += 1;
-        if (hits === 1) return page({ tweets: [] }, 429, { "retry-after": "1" });
-        if (!url.includes("cursor=")) {
+        if (hits === 1) return page({ data: [] }, 429, { "retry-after": "1" });
+        if (!JSON.parse(String(init?.body)).next_cursor) {
           return page({
-            tweets: [{ id: "1", text: "示例正文足够长", url: "https://x.com/a/status/1", createdAt: "Tue Oct 13 00:00:00 +0000 2026" }],
+            data: [{ id: "1", text: "示例正文足够长", url: "https://x.com/a/status/1", createdAt: "Tue Oct 13 00:00:00 +0000 2026" }],
             has_next_page: true,
             next_cursor: "page-2",
           });
         }
-        return page({ tweets: [], has_next_page: false });
+        return page({ data: [], has_next_page: false });
       },
       beforeRequest: async () => {
         paces.push(paces.length + 1);
@@ -117,7 +116,7 @@ describe("X 请求速率", () => {
       window,
       countryName: "示例",
       apiKey: "test-key",
-      fetchImpl: async () => page({ tweets: [] }, 429, { "retry-after": "45" }),
+      fetchImpl: async () => page({ data: [] }, 429, { "retry-after": "45" }),
       beforeRequest: async () => {},
       onRateLimit: async () => {},
       sleepImpl: async (ms) => {
@@ -142,7 +141,7 @@ describe("X 请求速率", () => {
       apiKey: "test-key",
       fetchImpl: async () => {
         hits += 1;
-        return page({ tweets: [] }, 429);
+        return page({ data: [] }, 429);
       },
       sleepImpl: async (ms) => {
         waits.push(ms);
@@ -160,13 +159,14 @@ describe("X 请求速率", () => {
     let hits = 0;
     const error = await xProvider.search({
       targets: [{ ...target, query: "甲\n乙" }],
+      groupX: false,
       window,
       countryName: "示例",
       apiKey: "test-key",
       fetchImpl: async () => {
         hits += 1;
-        if (hits === 2) return page({ tweets: [], has_next_page: false });
-        return page({ tweets: [] }, 503);
+        if (hits === 2) return page({ data: [], has_next_page: false });
+        return page({ data: [] }, 503);
       },
       sleepImpl: async (ms) => {
         waits.push(ms);
@@ -183,7 +183,7 @@ describe("X 请求速率", () => {
       countryName: "示例",
       apiKey: "test-key",
       rateAttempt: 4,
-      fetchImpl: async () => page({ tweets: [] }, 503),
+      fetchImpl: async () => page({ data: [] }, 503),
       sleepImpl: async () => {
         throw new Error("长退避不应睡在当前调用里");
       },
@@ -210,6 +210,7 @@ describe("限流续跑不吃预算次数", () => {
         ["relevance_enabled", "0"],
         ["email_enabled", "0"],
         ["x_qps", "20"],
+        ["x_incremental", "0"],
       ]) {
         sqlite.prepare(
           "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -219,7 +220,7 @@ describe("限流续跑不吃预算次数", () => {
       const env = {
         ENVIRONMENT: "development",
         EXCEL_FILENAME: "skyeyes.xlsx",
-        TWITTERAPI_IO_KEY: "test-key",
+        TWEXAPI_KEY: "test-key",
         DB: asD1(sqlite),
         COLLECT_QUEUE: {
           async send(_body: unknown, options?: { delaySeconds?: number }) {
@@ -228,7 +229,7 @@ describe("限流续跑不吃预算次数", () => {
           async sendBatch() {},
         },
       } as unknown as Env;
-      globalThis.fetch = async () => page({ tweets: [] }, 503);
+      globalThis.fetch = async () => page({ data: [] }, 503);
       const started = await startRun(env, {
         trigger: "manual",
         now: new Date("2026-10-12T02:00:00.000Z"),

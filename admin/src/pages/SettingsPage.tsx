@@ -30,8 +30,8 @@ const FIELDS = [
   ["translation_target_lang", "翻译目标语言代码"],
   ["translation_fallback_model", "翻译备用对话模型（Workers AI）。DeepSeek 和 m2m100 都没有译成中文时使用。默认 @cf/zai-org/glm-4.7-flash。不要填写已停用的 @cf/google/gemma-3-12b-it"],
   ["finalize_deadline_minutes", "无进展保险分钟。采集还在进行时会顺延；到了下一次定时运行才强制收尾"],
-  ["x_max_pages", "X 每条检索词最多翻页。同一目标的每条词各自占用这些页"],
-  ["x_qps", "X 每秒请求数。未付费账号保持 0.2（每 5 秒 1 次）；充值后可提高到 10，上限 20"],
+  ["x_max_pages", "X 翻页上限。组合达到上限仍有下页时，拆为单词条各自检索，可能额外消耗积分"],
+  ["x_qps", "TwexAPI 每秒请求数。试用账号使用 0.1（间隔 10 秒），其他账号按套餐限额调整"],
   ["queue_concurrency", "同时进行的来源链数，1 到 8。一次运行最多三条，默认 4 可以一起跑。超过上限的链会等 30 秒再继续"],
   ["gdelt_min_interval_sec", "GDELT 最小间隔秒数，默认 6。同一条来源链按这个间隔在调用里等待"],
   ["google_news_min_interval_sec", "Google News 最小间隔秒数，默认 1。0 表示不额外限速。同一条来源链在调用里等待"],
@@ -86,10 +86,12 @@ export function SettingsPage() {
       {testError ? <Banner status="error" title="测试邮件失败" description={testError} isDismissable onDismiss={() => setTestError("")} /> : null}
       {notice ? <Banner status="success" title={notice} isDismissable onDismiss={() => setNotice("")} /> : null}
       <HStack gap={3}>
-        <CheckboxInput label="启用 X" value={flag("x_enabled")} onChange={(checked) => setValues({ ...values, x_enabled: checked ? "1" : "0" })} />
+        <CheckboxInput label="启用 X（TwexAPI）" value={flag("x_enabled")} onChange={(checked) => setValues({ ...values, x_enabled: checked ? "1" : "0" })} />
         <CheckboxInput label="启用 Google News" value={flag("google_news_enabled")} onChange={(checked) => setValues({ ...values, google_news_enabled: checked ? "1" : "0" })} />
         <CheckboxInput label="启用 GDELT" value={flag("gdelt_enabled")} onChange={(checked) => setValues({ ...values, gdelt_enabled: checked ? "1" : "0" })} />
       </HStack>
+      <CheckboxInput label="X 增量检索（完整覆盖的时段保留 30 分钟重叠，关闭后按指定窗口重查）" value={flag("x_incremental")} onChange={(checked) => setValues({ ...values, x_incremental: checked ? "1" : "0" })} />
+      <CheckboxInput label="试用 X 组合检索（连续短语最多 5 条，共现最多 3 条，结果可能与逐词检索有差异）" value={flag("x_group_search")} onChange={(checked) => setValues({ ...values, x_group_search: checked ? "1" : "0" })} />
       <TextInput
         label="Google News 版本"
         value={values.google_news_editions ?? ""}

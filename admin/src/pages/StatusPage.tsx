@@ -41,6 +41,7 @@ function canResendEmail(run: Run): boolean {
 }
 
 interface Progress {
+  estimatedCredits: number; incompleteQueries: number;
   pending: number; enqueued: number; running: number; done: number; failed: number; cancelled: number;
   received: number; fetched: number; deduped: number; filtered: number; added: number;
   queriesDone: number; queriesTotal: number; calls: number;
@@ -54,6 +55,7 @@ interface Run extends Record<string, unknown> {
 }
 interface Query {
   countryName?: string; targetName?: string; terms?: string[]; query?: string; step?: number; page?: number;
+  estimatedCredits?: number; truncated?: boolean;
   edition?: string; rawItems?: number; matchedItems?: number; inserted?: number; added?: number; storeOnly?: number;
   deduped?: number; filtered?: number; providerFiltered?: number; status?: number; error?: string;
   reason?: string; reasons?: Record<string, number>; deferred?: boolean; deferReason?: string;
@@ -110,7 +112,9 @@ function eventSummary(event: Event): string {
     return "采集完成，汇总结束";
   }
   if (event.type === "source query response") return `HTTP ${d.status ?? "—"}`;
-  if (event.type === "source query result") return `上游返回 ${d.rawItems ?? 0} → 命中 ${d.matchedItems ?? 0}`;
+  if (event.type === "source query result") return `上游返回 ${d.rawItems ?? 0} → 命中 ${d.matchedItems ?? 0}${d.estimatedCredits ? ` · 约 ${d.estimatedCredits} 积分` : ""}${d.truncated ? " · 覆盖待确认" : ""}`;
+  if (event.type === "source query cached") return `复用同一查询 · 命中 ${d.matchedItems ?? 0} · 不重复计费`;
+  if (event.type === "source query skipped") return d.reason ?? "跳过";
   if (event.type === "source page stored") {
     const reasons = Object.entries(d.reasons ?? {}).map(([reason, count]) => `${REASONS[reason] ?? reason} ${count}`).join("；");
     return `入库 ${d.inserted ?? 0} · 可投递 ${d.added ?? 0} · 仅留档 ${d.storeOnly ?? 0}${reasons ? `；${reasons}` : ""}${d.deferred ? `；剩余 ${d.unprocessed ?? 0} 条待续跑` : ""}`;
@@ -294,6 +298,12 @@ export function StatusPage() {
               isIndeterminate={isActive(run!.status) && run!.progress.queriesTotal === 0}
               formatValueLabel={() => queryProgress(run!.progress.queriesDone, run!.progress.queriesTotal)}
               variant={run!.status === "completed" ? "success" : stuck.length ? "warning" : "accent"} />
+            {run!.progress.estimatedCredits > 0 ? (
+              <Text type="supporting" color="secondary">{`TwexAPI 本次预计消耗 ${run!.progress.estimatedCredits.toLocaleString()} 积分，实际以服务商账单为准`}</Text>
+            ) : null}
+            {run!.progress.incompleteQueries > 0 ? (
+              <Banner status="warning" title={`X 有 ${run!.progress.incompleteQueries} 次检索未确认完整覆盖，请查看执行记录`} />
+            ) : null}
             <Grid columns={4} gap={4}>
               {[
                 { label: "接口返回", value: run!.progress.received },

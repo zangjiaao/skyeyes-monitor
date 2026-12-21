@@ -79,9 +79,9 @@ describe("来源协调者的队列操作", () => {
     const fetches = { x: 0, google_news: 0, gdelt: 0 };
     globalThis.fetch = async (input) => {
       const url = String(input);
-      if (url.includes("twitterapi.io")) {
+      if (url.includes("twexapi.io")) {
         fetches.x += 1;
-        return Response.json({ tweets: [], has_next_page: false });
+        return Response.json({ data: [], has_next_page: false });
       }
       if (url.includes("news.google.com")) {
         fetches.google_news += 1;
@@ -110,7 +110,7 @@ describe("来源协调者的队列操作", () => {
     const env = {
       ENVIRONMENT: "development",
       EXCEL_FILENAME: "skyeyes.xlsx",
-      TWITTERAPI_IO_KEY: "test-key",
+      TWEXAPI_KEY: "test-key",
       DEEPSEEK_API_KEY: "",
       RESEND_API_KEY: "",
       AI: { async run() { return {}; } },
@@ -201,7 +201,7 @@ describe("按分组诊断采集", () => {
     const now = new Date("2026-10-14T02:00:00Z");
     pacing.sleep = async () => {};
     const tweet = (id: string, text: string, createdAt?: string) => ({ id, text, createdAt });
-    globalThis.fetch = async () => Response.json({ tweets: [
+    globalThis.fetch = async () => Response.json({ data: [
       tweet("good", "ProbeKeyword announces a significant new development today", "2026-10-14T01:00:00Z"),
       tweet("short", "ProbeKeyword", "2026-10-14T01:00:00Z"),
       tweet("outside", "Older announcement regarding ProbeKeyword from last week", "2026-10-01T01:00:00Z"),
@@ -210,7 +210,7 @@ describe("按分组诊断采集", () => {
     ], has_next_page: false });
     const messages: CollectMessage[] = [];
     const env = {
-      DB: asD1(sqlite), TWITTERAPI_IO_KEY: "secret-key-never-log",
+      DB: asD1(sqlite), TWEXAPI_KEY: "secret-key-never-log",
       COLLECT_QUEUE: {
         async send(body: CollectMessage) { messages.push(body); },
         async sendBatch(batch: Iterable<{ body: CollectMessage }>) {
@@ -227,9 +227,10 @@ describe("按分组诊断采集", () => {
     await processBatch(env, started.runId, batch.batchId);
     const entries = logs.mock.calls.map(([line]) => JSON.parse(String(line)));
     expect(entries.filter((entry) => entry.message === "run group planned")).toHaveLength(2);
-    expect(entries.find((entry) => entry.message === "source query request" && entry.countryId === "new"))
+    expect(entries.filter((entry) => entry.message === "source query request")).toHaveLength(1);
+    expect(entries.find((entry) => entry.message === "source query cached" && entry.countryId === "new"))
       .toMatchObject({ targetId: "new", targetName: "z-new", step: 1, page: 0 });
-    expect(entries.find((entry) => entry.message === "source query result" && entry.countryId === "new"))
+    expect(entries.find((entry) => entry.message === "source query cached" && entry.countryId === "new"))
       .toMatchObject({ rawItems: 5, matchedItems: 4, rejectedItems: 1 });
     expect(entries.find((entry) => entry.message === "source page stored" && entry.countryId === "old"))
       .toMatchObject({ inserted: 2, added: 1, storeOnly: 1, reasons: {
@@ -243,6 +244,9 @@ describe("按分组诊断采集", () => {
       .toMatchObject({ items: 8, added: 1, filtered: 6, scope: "invocation" });
     expect(JSON.stringify(entries)).not.toContain("secret-key-never-log");
     expect(sqlite.prepare("SELECT COUNT(*) AS n FROM records").get()).toMatchObject({ n: 2 });
+    expect(sqlite.prepare("SELECT target_id, term FROM x_additional_matches").all()).toEqual([
+      { target_id: "new", term: "ProbeKeyword" }, { target_id: "new", term: "ProbeKeyword" },
+    ]);
     sqlite.close();
   });
 });
@@ -407,11 +411,11 @@ describe("手动指定分组", () => {
         terms: "Taiwan Japan", matchMode: "all_words" }),
     }, h.env, h.ctx);
     expect(response.status).toBe(201);
-    h.env.TWITTERAPI_IO_KEY = "test-key";
+    h.env.TWEXAPI_KEY = "test-key";
     const queries: string[] = [];
-    globalThis.fetch = async (input) => {
-      queries.push(new URL(String(input)).searchParams.get("query") ?? "");
-      return Response.json({ tweets: [
+    globalThis.fetch = async (_, init) => {
+      queries.push(JSON.parse(String(init?.body)).searchTerms[0]);
+      return Response.json({ data: [
         { id: "relation-1", text: "Japan strengthens economic ties with Taiwan today", createdAt: "2026-10-14T01:00:00Z" },
         { id: "relation-2", text: "Japan reports unrelated domestic developments today", createdAt: "2026-10-14T01:00:00Z" },
       ], has_next_page: false });

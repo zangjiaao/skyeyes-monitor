@@ -38,7 +38,9 @@ export const SETTING_DEFAULTS: Record<string, string> = {
   app_base_url: "",
   finalize_deadline_minutes: "60",
   x_max_pages: "5",
-  x_qps: "0.2",
+  x_qps: String(X_QPS_DEFAULT),
+  x_group_search: "0",
+  x_incremental: "1",
   gdelt_min_interval_sec: String(GDELT_MIN_INTERVAL_SEC_DEFAULT),
   google_news_min_interval_sec: String(GOOGLE_NEWS_MIN_INTERVAL_SEC_DEFAULT),
   min_text_length: "20",
@@ -80,6 +82,8 @@ export interface AppSettings {
   finalizeDeadlineMinutes: number;
   xMaxPages: number;
   xQps: number;
+  xGroupSearch: boolean;
+  xIncremental: boolean;
   gdeltMinIntervalSec: number;
   googleNewsMinIntervalSec: number;
   minTextLength: number;
@@ -166,6 +170,8 @@ export function parseSettings(raw: Record<string, string>): AppSettings {
     appBaseUrl: merged.app_base_url.replace(/\/$/, ""),
     finalizeDeadlineMinutes: clampInt(merged.finalize_deadline_minutes, 60, 15, 180),
     xMaxPages: clampInt(merged.x_max_pages, 5, 1, 10),
+    xIncremental: flag(merged.x_incremental, true),
+    xGroupSearch: flag(merged.x_group_search, false),
     xQps: normalizeXQps(merged.x_qps),
     gdeltMinIntervalSec: normalizeMinIntervalSec(merged.gdelt_min_interval_sec, GDELT_MIN_INTERVAL_SEC_DEFAULT, 1, 300),
     googleNewsMinIntervalSec: normalizeMinIntervalSec(merged.google_news_min_interval_sec, GOOGLE_NEWS_MIN_INTERVAL_SEC_DEFAULT, 0, 60),
@@ -259,7 +265,7 @@ export function validateSettingsPatch(patch: Record<string, unknown>): Record<st
     } else {
       const qps = Number(next.x_qps);
       if (!Number.isFinite(qps) || qps < X_QPS_MIN || qps > X_QPS_MAX) {
-        throw new Error("X 每秒请求数必须是 0.1 到 20。未付费账号请保持 0.2，充值后最高可到 20");
+        throw new Error("X 每秒请求数必须是 0.1 到 20。TwexAPI 试用账号请保持 0.1");
       }
       next.x_qps = String(Math.round(qps * 100) / 100);
     }

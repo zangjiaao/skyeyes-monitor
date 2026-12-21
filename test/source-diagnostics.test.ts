@@ -21,7 +21,7 @@ describe.each(providers)("$id query diagnostics", (provider) => {
     await provider.search({
       ...request(async () => provider.id === "google_news"
         ? new Response("<rss><channel></channel></rss>")
-        : Response.json({ tweets: [], articles: [] }), events),
+        : Response.json({ data: [], articles: [] }), events),
       onPage,
     });
     expect(events.map((event) => event.event)).toEqual(["request", "response", "result"]);
