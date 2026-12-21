@@ -7,7 +7,7 @@ import { HStack, VStack } from "@astryxdesign/core/Layout";
 import { MultiSelector } from "@astryxdesign/core/MultiSelector";
 import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
 import { Selector } from "@astryxdesign/core/Selector";
-import { Table, useTableSelection, useTableSelectionState } from "@astryxdesign/core/Table";
+import { Table, pixel, proportional, useTableSelection, useTableSelectionState } from "@astryxdesign/core/Table";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { ApiError, api, formatTime, timeHeader } from "../api";
 
@@ -359,7 +359,7 @@ export function DataPage() {
       </VStack>
       {error ? <Banner status="error" title="操作失败" description={error} /> : null}
       {notice ? <Banner status="success" title={notice} isDismissable onDismiss={() => setNotice("")} /> : null}
-      <HStack gap={2}>
+      <HStack gap={2} wrap="wrap" align="end">
         <Selector
           label="视图"
           value={view}
@@ -440,7 +440,7 @@ export function DataPage() {
           }}
         />
       </HStack>
-      <HStack gap={2}>
+      <HStack gap={2} wrap="wrap" align="end">
         <Selector
           label="分组"
           value={countryId}
@@ -493,7 +493,7 @@ export function DataPage() {
           }}
         />
       </HStack>
-      <HStack gap={2}>
+      <HStack gap={2} wrap="wrap" align="end">
         <Selector
           label="相关度"
           value={relevance}
@@ -589,7 +589,7 @@ export function DataPage() {
             : [{ value: "desc", label: "从新到旧" }, { value: "asc", label: "从旧到新" }]}
         />
       </HStack>
-      <HStack gap={2}>
+      <HStack gap={2} wrap="wrap" align="end">
         <Selector
           label="每页"
           value={pageSize}
@@ -612,30 +612,37 @@ export function DataPage() {
         data={records}
         plugins={{ selection }}
         columns={[
-          { key: "published_at", header: timeHeader("发布时间", timeZone, utcOffset), renderCell: (row) => formatTime(row.published_at, timeZone) },
-          { key: "collected_at", header: timeHeader("采集时间", timeZone, utcOffset), renderCell: (row) => formatTime(row.collected_at, timeZone) },
-          { key: "country_name", header: "分组" },
+          { key: "published_at", header: timeHeader("发布时间", timeZone, utcOffset), width: pixel(152), renderCell: (row) => formatTime(row.published_at, timeZone) },
+          { key: "collected_at", header: timeHeader("采集时间", timeZone, utcOffset), width: pixel(152), renderCell: (row) => formatTime(row.collected_at, timeZone) },
+          { key: "country_name", header: "分组", width: proportional(1, { minWidth: 120 }) },
           {
             key: "source",
             header: "来源",
+            width: pixel(120),
             renderCell: (row) => (row.news_edition ? `${row.source} ${row.news_edition}` : row.source),
           },
-          { key: "matched_target", header: "目标", renderCell: (row) =>
-            row.other_matches ? `${row.matched_target} · 同时命中 ${row.other_matches}` : row.matched_target },
-          { key: "matched_term", header: "检索词", renderCell: (row) => row.matched_term || "—" },
-          { key: "author_name", header: "作者" },
+          {
+            key: "matched_target",
+            header: "目标",
+            width: proportional(1, { minWidth: 130 }),
+            renderCell: (row) => (row.other_matches ? `${row.matched_target} · 同时命中 ${row.other_matches}` : row.matched_target),
+          },
+          { key: "matched_term", header: "检索词", width: proportional(1, { minWidth: 110 }), renderCell: (row) => row.matched_term || "—" },
+          { key: "author_name", header: "作者", width: proportional(1, { minWidth: 110 }) },
           {
             key: "relevance_score",
             header: "相关度",
+            width: pixel(76),
             renderCell: (row) => row.relevance_score ?? row.relevance_error ?? "—",
           },
-          { key: "ai_reason", header: "原因", renderCell: (row) => row.ai_reason || "—" },
-          { key: "ai_summary", header: "摘要", renderCell: (row) => row.ai_summary || "—" },
-          { key: "exclude_reason", header: "排除", renderCell: (row) => row.exclude_reason || (row.is_spam ? "spam" : "—") },
-          { key: "original_text", header: "原文" },
+          { key: "ai_reason", header: "原因", width: proportional(2, { minWidth: 180 }), renderCell: (row) => row.ai_reason || "—" },
+          { key: "ai_summary", header: "摘要", width: proportional(2, { minWidth: 200 }), renderCell: (row) => row.ai_summary || "—" },
+          { key: "exclude_reason", header: "排除", width: pixel(104), renderCell: (row) => row.exclude_reason || (row.is_spam ? "spam" : "—") },
+          { key: "original_text", header: "原文", width: proportional(3, { minWidth: 260 }) },
           {
             key: "translation_zh",
             header: "中文",
+            width: proportional(3, { minWidth: 260 }),
             renderCell: (row) => {
               if (row.translation_zh) {
                 return row.ai_provider === "deepseek" ? `AI译文 ${row.translation_zh}` : row.translation_zh;
@@ -649,6 +656,7 @@ export function DataPage() {
           {
             key: "actions",
             header: "审核",
+            width: pixel(268),
             renderCell: (row) => (
               <HStack gap={1}>
                 <Button
@@ -686,6 +694,7 @@ export function DataPage() {
           {
             key: "url",
             header: "链接",
+            width: proportional(2, { minWidth: 180 }),
             renderCell: (row) => row.url,
           },
         ]}

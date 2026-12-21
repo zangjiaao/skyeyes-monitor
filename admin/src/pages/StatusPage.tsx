@@ -11,7 +11,7 @@ import { TabList, Tab } from "@astryxdesign/core/TabList";
 import { HStack, VStack } from "@astryxdesign/core/Layout";
 import { ProgressBar } from "@astryxdesign/core/ProgressBar";
 import { Selector } from "@astryxdesign/core/Selector";
-import { Table, proportional } from "@astryxdesign/core/Table";
+import { Table, pixel, proportional } from "@astryxdesign/core/Table";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { api, formatTime } from "../api";
 
@@ -354,7 +354,7 @@ export function StatusPage() {
           { width: proportional(1), key: "status", header: "状态", renderCell: runState },
           { width: proportional(1), key: "records_added", header: "新增" },
           { width: proportional(1), key: "duration", header: "用时", renderCell: (row) => duration(row.started_at, row.finished_at) },
-          { width: proportional(1), key: "actions", header: "", renderCell: (row) => <Button label="详情" variant="ghost" size="sm" onClick={() => inspect(row.id)} /> },
+          { width: pixel(88), key: "actions", header: "操作", renderCell: (row) => <Button label="详情" variant="ghost" size="sm" onClick={() => inspect(row.id)} /> },
         ]} />
         <HStack justify="between" align="center" gap={2}>
           <Text type="supporting" color="secondary">{history?.total ?? 0} 个任务</Text>
