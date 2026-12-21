@@ -957,19 +957,51 @@ export function DataPage() {
                 const filter = Object.fromEntries(listParams());
                 setDeleting(true);
                 setError("");
-                api<{ deleted: number; excel: boolean; excelError: string | null }>("/api/records/delete-matching", {
-                  method: "POST",
-                  body: JSON.stringify({ ...filter, confirm: true }),
-                }).then((result) => {
-                  setMatchOpen(false);
-                  setSelectedKeys(new Set());
-                  if (result.excel) setNotice(`已删除 ${result.deleted} 条，并重新生成 Excel`);
-                  else if (result.deleted === 0) setNotice("没有符合筛选的记录");
-                  else setError(result.excelError || "记录已删除，但 Excel 没有更新。请点重新生成。");
-                  setPage(1);
-                  refresh();
-                }).catch((reason: Error) => setError(reason.message))
-                  .finally(() => setDeleting(false));
+                void (async () => {
+                  let deletedTotal = 0;
+                  let hasMore = false;
+                  let excel = false;
+                  let excelError: string | null = null;
+                  try {
+                    for (let round = 0; round < 80; round += 1) {
+                      const result = await api<{
+                        deleted: number;
+                        hasMore?: boolean;
+                        excel: boolean;
+                        excelError: string | null;
+                      }>("/api/records/delete-matching", {
+                        method: "POST",
+                        body: JSON.stringify({ ...filter, confirm: true }),
+                      });
+                      deletedTotal += result.deleted;
+                      hasMore = Boolean(result.hasMore);
+                      excel = result.excel;
+                      excelError = result.excelError;
+                      if (!hasMore || result.deleted === 0) break;
+                    }
+                    setMatchOpen(false);
+                    setSelectedKeys(new Set());
+                    if (deletedTotal === 0) {
+                      setNotice("没有符合筛选的记录");
+                    } else if (hasMore) {
+                      setNotice(`已分批删除 ${deletedTotal} 条，还有剩余记录可继续删除`);
+                    } else if (excel) {
+                      setNotice(`已删除 ${deletedTotal} 条，并重新生成 Excel`);
+                    } else {
+                      setError(excelError || "记录已删除，但 Excel 没有更新。请点重新生成。");
+                    }
+                    setPage(1);
+                    refresh();
+                  } catch (reason) {
+                    setError(reason instanceof Error ? reason.message : "删除失败");
+                    if (deletedTotal > 0) {
+                      setNotice(`出错前已删除 ${deletedTotal} 条`);
+                      refresh();
+                    }
+                  } finally {
+                    setDeleting(false);
+                  }
+                })();
               }}
             />
             <Button

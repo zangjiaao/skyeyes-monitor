@@ -43,6 +43,9 @@ const FIELDS = [
   ["relevance_threshold", "相关度阈值 0–100，低于此分数不进 Excel/邮件，0 表示不因分数排除"],
   ["exclude_words", "排除词，逗号或换行分隔"],
   ["blocked_accounts", "屏蔽账号或站点域名，逗号分隔"],
+  ["record_retention_days", "有效记录保留天数（默认 7，0 表示不自动清理；每轮 Excel 仍保留在 R2 和邮件）"],
+  ["noise_retention_days", "低相关度、时间不明与已删记录保留天数（默认 2，0 表示不单独提前清理）"],
+  ["log_retention_days", "运行记录、批次与日志保留天数（默认 30，0 表示不自动清理）"],
 ] as const;
 
 export function SettingsPage() {
@@ -55,6 +58,7 @@ export function SettingsPage() {
   const [testTo, setTestTo] = useState("");
   const [testing, setTesting] = useState(false);
   const [testError, setTestError] = useState("");
+  const [pruning, setPruning] = useState(false);
 
   function load() {
     return Promise.all([
@@ -132,22 +136,70 @@ export function SettingsPage() {
           onChange={(value) => setValues({ ...values, [key]: value })}
         />
       ))}
-      <Button
-        label="保存配置"
-        variant="primary"
-        onClick={() => {
-          setError("");
-          api<{ excel?: boolean; excelError?: string | null }>("/api/settings", { method: "PUT", body: JSON.stringify(values) })
-            .then((result) => {
-              if (result.excelError) {
-                setError(`已保存，但 Excel 未重写：${result.excelError}`);
-                return;
+      <HStack gap={2}>
+        <Button
+          label="保存配置"
+          variant="primary"
+          onClick={() => {
+            setError("");
+            api<{ excel?: boolean; excelError?: string | null }>("/api/settings", { method: "PUT", body: JSON.stringify(values) })
+              .then((result) => {
+                if (result.excelError) {
+                  setError(`已保存，但 Excel 未重写：${result.excelError}`);
+                  return;
+                }
+                setNotice(result.excel ? "已保存，并按新时区重新生成 Excel" : "已保存");
+              })
+              .catch((reason: Error) => setError(reason.message));
+          }}
+        />
+        <Button
+          label="立即清理过期数据"
+          variant="secondary"
+          isLoading={pruning}
+          onClick={() => {
+            setError("");
+            setPruning(true);
+            void (async () => {
+              let noise = 0;
+              let expired = 0;
+              let logs = 0;
+              let hasMore = false;
+              try {
+                for (let round = 0; round < 20; round += 1) {
+                  const res = await api<{
+                    noiseRecords: number;
+                    expiredRecords: number;
+                    runs: number;
+                    batches: number;
+                    runEvents: number;
+                    apiUsage: number;
+                    rateEvents: number;
+                    emailLog: number;
+                    hasMore: boolean;
+                  }>("/api/maintenance/prune", { method: "POST" });
+                  noise += res.noiseRecords;
+                  expired += res.expiredRecords;
+                  logs += res.runs + res.batches + res.runEvents + res.apiUsage + res.rateEvents + res.emailLog;
+                  hasMore = res.hasMore;
+                  if (!res.hasMore) break;
+                }
+                const total = noise + expired + logs;
+                if (total === 0) {
+                  setNotice("当前没有超过已保存保留天数的过期数据");
+                } else {
+                  const suffix = hasMore ? "（仍有剩余，可再次点击或等待每小时自动清理）" : "";
+                  setNotice(`已物理清理 ${noise + expired} 条过期记录（噪音 ${noise}、超期 ${expired}）和 ${logs} 条历史日志${suffix}`);
+                }
+              } catch (reason) {
+                setError(reason instanceof Error ? reason.message : "清理失败");
+              } finally {
+                setPruning(false);
               }
-              setNotice(result.excel ? "已保存，并按新时区重新生成 Excel" : "已保存");
-            })
-            .catch((reason: Error) => setError(reason.message));
-        }}
-      />
+            })();
+          }}
+        />
+      </HStack>
       <Heading level={2}>收件人</Heading>
       <Text type="supporting" color="secondary">这里是收件人地址簿。每个分组在监测目标页选择是否发信、以及发给哪些地址。每个人只会收到勾选了自己的分组。不发送的分组仍会采集。新地址不会自动加入已有分组。每日邮件总开关关闭时，所有分组都不发信。测试邮件使用已保存的发件人和邮件服务。</Text>
       <Button label="发送测试邮件" variant="secondary" onClick={() => { setTestError(""); setTestTo(""); setTestOpen(true); }} />
