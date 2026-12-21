@@ -22,6 +22,7 @@ import { sendTestEmail } from "../email/send-test";
 import { isRunId, runWindowFilename, runWindowObjectKey } from "../export/run-file";
 import { storeExcel } from "../pipeline/run";
 import { hideRecords, hideRecordsMatching, parseDeleteIds } from "../records/delete";
+import { pruneExpiredData } from "../records/retention";
 import { RECORD_LIST_SELECT, buildRecordListQuery, recordListInputFromBody } from "../records/list";
 import { rescoreRecords } from "../records/rescore";
 import { retranslateRecords } from "../records/retranslate";
@@ -1097,12 +1098,25 @@ export function createApp(): Hono<{ Bindings: Env; Variables: AppVars }> {
         scheduleHour: settings.scheduleHour,
         windowHours: settings.windowHours,
       });
-      const deleted = await hideRecordsMatching(c.env.DB, query.where, query.binds);
-      if (deleted === 0) return c.json({ deleted: 0, excel: false, excelError: null });
+      const { deleted, hasMore } = await hideRecordsMatching(c.env.DB, query.where, query.binds);
+      if (deleted === 0) return c.json({ deleted: 0, hasMore, excel: false, excelError: null });
+      if (hasMore || body.skipExcel === true) {
+        return c.json({ deleted, hasMore, excel: false, excelError: null });
+      }
       const excel = await refreshWorkbook(c.env);
-      return c.json({ deleted, ...excel });
+      return c.json({ deleted, hasMore: false, ...excel });
     } catch (error) {
       return jsonError(error);
+    }
+  });
+
+  app.post("/api/maintenance/prune", async (c) => {
+    try {
+      const settings = await loadSettings(c.env.DB);
+      const result = await pruneExpiredData(c.env.DB, settings);
+      return c.json(result);
+    } catch (error) {
+      return jsonError(error, 500);
     }
   });
 

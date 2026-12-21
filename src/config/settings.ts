@@ -7,6 +7,12 @@ import {
   SUBREQUEST_BUDGET_MIN,
 } from "../pipeline/subrequest-budget";
 import {
+  LOG_RETENTION_DAYS_DEFAULT,
+  NOISE_RETENTION_DAYS_DEFAULT,
+  RECORD_RETENTION_DAYS_DEFAULT,
+  RETENTION_DAYS_MAX,
+} from "../records/retention";
+import {
   GDELT_MIN_INTERVAL_SEC_DEFAULT,
   GOOGLE_NEWS_MIN_INTERVAL_SEC_DEFAULT,
   normalizeMinIntervalSec,
@@ -57,6 +63,9 @@ export const SETTING_DEFAULTS: Record<string, string> = {
   ai_enabled: "1",
   queue_concurrency: "4",
   subrequest_budget: String(SUBREQUEST_BUDGET_DEFAULT),
+  record_retention_days: String(RECORD_RETENTION_DAYS_DEFAULT),
+  noise_retention_days: String(NOISE_RETENTION_DAYS_DEFAULT),
+  log_retention_days: String(LOG_RETENTION_DAYS_DEFAULT),
 };
 
 export const EDITABLE_SETTINGS = Object.keys(SETTING_DEFAULTS);
@@ -100,6 +109,9 @@ export interface AppSettings {
   aiEnabled: boolean;
   queueConcurrency: number;
   subrequestBudget: number;
+  recordRetentionDays: number;
+  noiseRetentionDays: number;
+  logRetentionDays: number;
 }
 
 function clampInt(value: string | undefined, fallback: number, min: number, max: number): number {
@@ -194,6 +206,24 @@ export function parseSettings(raw: Record<string, string>): AppSettings {
       SUBREQUEST_BUDGET_MIN,
       SUBREQUEST_BUDGET_MAX,
     ),
+    recordRetentionDays: clampInt(
+      merged.record_retention_days,
+      RECORD_RETENTION_DAYS_DEFAULT,
+      0,
+      RETENTION_DAYS_MAX,
+    ),
+    noiseRetentionDays: clampInt(
+      merged.noise_retention_days,
+      NOISE_RETENTION_DAYS_DEFAULT,
+      0,
+      RETENTION_DAYS_MAX,
+    ),
+    logRetentionDays: clampInt(
+      merged.log_retention_days,
+      LOG_RETENTION_DAYS_DEFAULT,
+      0,
+      RETENTION_DAYS_MAX,
+    ),
   };
 }
 
@@ -240,6 +270,18 @@ export function validateSettingsPatch(patch: Record<string, unknown>): Record<st
   assertInt(next.min_account_age_days, 0, 3650, "最少账号天数必须是 0 到 3650，0 表示不限制");
   assertInt(next.relevance_threshold, 0, 100, "相关度阈值必须是 0 到 100，0 表示不因分数排除");
   assertInt(next.queue_concurrency, 1, 8, "同时采集批次数必须是 1 到 8");
+  if (next.record_retention_days !== undefined) {
+    if (next.record_retention_days === "") next.record_retention_days = String(RECORD_RETENTION_DAYS_DEFAULT);
+    assertInt(next.record_retention_days, 0, RETENTION_DAYS_MAX, `有效记录保留天数必须是 0 到 ${RETENTION_DAYS_MAX}，0 表示不自动清理`);
+  }
+  if (next.noise_retention_days !== undefined) {
+    if (next.noise_retention_days === "") next.noise_retention_days = String(NOISE_RETENTION_DAYS_DEFAULT);
+    assertInt(next.noise_retention_days, 0, RETENTION_DAYS_MAX, `低相关度/已删记录保留天数必须是 0 到 ${RETENTION_DAYS_MAX}，0 表示不单独提前清理`);
+  }
+  if (next.log_retention_days !== undefined) {
+    if (next.log_retention_days === "") next.log_retention_days = String(LOG_RETENTION_DAYS_DEFAULT);
+    assertInt(next.log_retention_days, 0, RETENTION_DAYS_MAX, `运行日志保留天数必须是 0 到 ${RETENTION_DAYS_MAX}，0 表示不自动清理`);
+  }
   if (next.subrequest_budget !== undefined) {
     if (next.subrequest_budget === "") next.subrequest_budget = String(SUBREQUEST_BUDGET_DEFAULT);
     assertInt(

@@ -4,6 +4,7 @@ import { log, logError } from "./log";
 import { STUCK_BATCH_GRACE_MS } from "./pipeline/queue-batch";
 import { runDueCollectJobs } from "./jobs/collect";
 import { ActiveRunError, finalizeOverdue, requeueStuckBatches, startRun } from "./pipeline/run";
+import { pruneExpiredData } from "./records/retention";
 
 export async function handleScheduled(env: Env, scheduledTime: number): Promise<void> {
   const now = new Date(scheduledTime);
@@ -49,6 +50,16 @@ export async function handleScheduled(env: Env, scheduledTime: number): Promise<
     await runDueCollectJobs(env, now);
   } catch (error) {
     logError("collect jobs failed", error);
+  }
+  try {
+    const pruned = await pruneExpiredData(env.DB, settings, { now });
+    const total = pruned.noiseRecords + pruned.expiredRecords + pruned.runs
+      + pruned.batches + pruned.runEvents + pruned.apiUsage + pruned.rateEvents + pruned.emailLog;
+    if (total > 0) {
+      log("expired data pruned", { ...pruned });
+    }
+  } catch (error) {
+    logError("prune expired data failed", error);
   }
   if (scheduleError) throw scheduleError;
 }

@@ -160,13 +160,21 @@ function createHarness(initial: StoredRecord[]) {
         }
         if (sql.includes("FROM records")) {
           let matched = visible(sql, rows);
+          if (sql.startsWith("SELECT id FROM records") && sql.includes("source = ?") && binds.length >= 1) {
+            matched = matched.filter((row) => row.source === String(binds[0]));
+          }
           if (sql.includes("ORDER BY")) {
             matched = [...matched].sort((left, right) => left.id < right.id ? -1 : 1);
           }
-          if (sql.includes("LIMIT") && binds.length >= 2) {
+          if (sql.includes("LIMIT") && sql.includes("OFFSET") && binds.length >= 2) {
             const limit = Number(binds[binds.length - 2]);
             const offset = Number(binds[binds.length - 1]);
             matched = matched.slice(offset, offset + limit);
+          } else if (sql.includes("LIMIT ?") && binds.length >= 1) {
+            const limit = Number(binds[binds.length - 1]);
+            matched = matched.slice(0, limit);
+          } else if (sql.includes("LIMIT 1")) {
+            matched = matched.slice(0, 1);
           }
           return { results: matched, first: matched[0] ?? null, changes: 0 };
         }
@@ -259,10 +267,13 @@ describe("采集记录分页接口", () => {
     expect(removed.payload).toMatchObject({ deleted: 1, excel: true });
     expect(harness.rows.find((row) => row.id === "drop-post")?.deleted_at).toBeTruthy();
     expect(harness.rows.find((row) => row.id === "keep-news")?.deleted_at).toBeNull();
+    const select = harness.calls.find((item) => item.sql.startsWith("SELECT id FROM records WHERE"));
+    expect(select?.sql).toContain("source = ?");
+    expect(select?.sql).toContain("deleted_at IS NULL");
+    expect(select?.sql).toContain("LIMIT ?");
     const update = harness.calls.find((item) => item.sql.startsWith("UPDATE records SET deleted_at"));
-    expect(update?.sql).toContain("source = ?");
     expect(update?.sql).toContain("deleted_at IS NULL");
-    expect(update?.sql.includes("id IN")).toBe(false);
+    expect(update?.sql).toContain("id IN");
     const sheets = readWorkbookSheets(harness.files.get("skyeyes.xlsx")!);
     const texts = Object.values(sheets).flat().map((row) => row[0]);
     expect(texts).toContain("应保留的新闻");
