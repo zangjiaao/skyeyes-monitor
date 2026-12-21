@@ -8,7 +8,7 @@ import { HStack, VStack } from "@astryxdesign/core/Layout";
 import { Section } from "@astryxdesign/core/Section";
 import { Selector } from "@astryxdesign/core/Selector";
 import { Tab, TabList } from "@astryxdesign/core/TabList";
-import { Table } from "@astryxdesign/core/Table";
+import { Table, pixel, proportional } from "@astryxdesign/core/Table";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { api } from "../api";
@@ -395,11 +395,12 @@ export function SettingsPage() {
                 idKey="id"
                 data={recipients}
                 columns={[
-                  { key: "email", header: "邮箱" },
-                  { key: "enabled", header: "启用", renderCell: (row) => (row.enabled ? "是" : "否") },
+                  { key: "email", header: "邮箱", width: proportional(3, { minWidth: 220 }) },
+                  { key: "enabled", header: "启用", width: pixel(72), renderCell: (row) => (row.enabled ? "是" : "否") },
                   {
                     key: "actions",
                     header: "操作",
+                    width: pixel(148),
                     renderCell: (row) => (
                       <HStack gap={1}>
                         <Button

@@ -392,13 +392,14 @@ export function TargetsPage() {
         idKey="id"
         data={countries as Array<Country & Record<string, unknown>>}
         columns={[
-          { key: "name", header: "名称" },
-          { key: "code", header: "分组代码" },
-          { key: "enabled", header: "启用", renderCell: (row) => (row.enabled ? "是" : "否") },
-          { key: "delivery", header: "推送", renderCell: (row) => deliveryText(row) },
+          { key: "name", header: "名称", width: proportional(3, { minWidth: 140 }) },
+          { key: "code", header: "分组代码", width: proportional(2, { minWidth: 110 }) },
+          { key: "enabled", header: "启用", width: pixel(64), renderCell: (row) => (row.enabled ? "是" : "否") },
+          { key: "delivery", header: "推送", width: proportional(3, { minWidth: 160 }), renderCell: (row) => deliveryText(row) },
           {
             key: "actions",
             header: "操作",
+            width: pixel(204),
             renderCell: (row) => (
               <HStack gap={1}>
                 <Button
@@ -482,7 +483,7 @@ export function TargetsPage() {
           {
             key: "actions",
             header: "操作",
-            width: pixel(188),
+            width: pixel(204),
             renderCell: (row) => (
               <HStack gap={1}>
                 <Button

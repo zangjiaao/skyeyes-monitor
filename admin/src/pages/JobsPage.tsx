@@ -7,7 +7,7 @@ import { Heading, Text } from "@astryxdesign/core/Text";
 import { HStack, VStack } from "@astryxdesign/core/Layout";
 import { MultiSelector } from "@astryxdesign/core/MultiSelector";
 import { Selector } from "@astryxdesign/core/Selector";
-import { Table } from "@astryxdesign/core/Table";
+import { Table, pixel, proportional } from "@astryxdesign/core/Table";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { ApiError, api } from "../api";
 
@@ -178,19 +178,21 @@ export function JobsPage() {
         idKey="id"
         data={jobs}
         columns={[
-          { key: "name", header: "名称" },
-          { key: "kind", header: "类型", renderCell: (row) => (row.kind === "schedule" ? "定时" : "手动") },
+          { key: "name", header: "名称", width: proportional(2, { minWidth: 140 }) },
+          { key: "kind", header: "类型", width: pixel(76), renderCell: (row) => (row.kind === "schedule" ? "定时" : "手动") },
           {
             key: "schedule_hour",
             header: "运行时间",
+            width: proportional(2, { minWidth: 200 }),
             renderCell: (row) => (row.kind === "schedule" ? formatHour(row.schedule_hour, timeZone) : "—"),
           },
-          { key: "window_hours", header: "采集窗口", renderCell: (row) => `${row.window_hours ?? 24} 小时` },
-          { key: "countryIds", header: "分组", renderCell: (row) => groupLabel(row.countryIds) },
-          { key: "enabled", header: "启用", renderCell: (row) => (row.enabled ? "是" : "否") },
+          { key: "window_hours", header: "采集窗口", width: pixel(96), renderCell: (row) => `${row.window_hours ?? 24} 小时` },
+          { key: "countryIds", header: "分组", width: proportional(2, { minWidth: 160 }), renderCell: (row) => groupLabel(row.countryIds) },
+          { key: "enabled", header: "启用", width: pixel(64), renderCell: (row) => (row.enabled ? "是" : "否") },
           {
             key: "actions",
             header: "操作",
+            width: pixel(240),
             renderCell: (row) => (
               <HStack gap={1}>
                 <Button label="立即运行" variant="primary" size="sm" isLoading={runningId === row.id} onClick={() => { void runJob(row.id); }} />

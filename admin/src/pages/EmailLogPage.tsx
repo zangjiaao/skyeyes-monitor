@@ -4,7 +4,7 @@ import { Button } from "@astryxdesign/core/Button";
 import { Heading, Text } from "@astryxdesign/core/Text";
 import { HStack, VStack } from "@astryxdesign/core/Layout";
 import { Selector } from "@astryxdesign/core/Selector";
-import { Table } from "@astryxdesign/core/Table";
+import { Table, pixel, proportional } from "@astryxdesign/core/Table";
 import { api, formatTime, timeHeader } from "../api";
 
 interface EmailLogRow extends Record<string, unknown> {
@@ -111,15 +111,15 @@ export function EmailLogPage() {
         textOverflow="truncate"
         data={entries}
         columns={[
-          { key: "created_at", header: timeHeader("时间", timeZone, utcOffset), renderCell: (row) => formatTime(row.created_at, timeZone) },
-          { key: "kind", header: "类型", renderCell: (row) => KIND[row.kind] ?? row.kind },
-          { key: "recipients", header: "收件人", renderCell: (row) => row.recipients || "—" },
-          { key: "subject", header: "主题" },
-          { key: "status", header: "状态", renderCell: (row) => STATUS[row.status] ?? row.status },
-          { key: "error", header: "错误", renderCell: (row) => row.error || "—" },
-          { key: "message_id", header: "邮件编号", renderCell: (row) => row.message_id || "—" },
-          { key: "attachment_mode", header: "附件", renderCell: (row) => ATTACHMENT[row.attachment_mode] ?? row.attachment_mode },
-          { key: "attachment_bytes", header: "大小", renderCell: (row) => formatBytes(row.attachment_bytes) },
+          { key: "created_at", header: timeHeader("时间", timeZone, utcOffset), width: pixel(152), renderCell: (row) => formatTime(row.created_at, timeZone) },
+          { key: "kind", header: "类型", width: pixel(76), renderCell: (row) => KIND[row.kind] ?? row.kind },
+          { key: "recipients", header: "收件人", width: proportional(2, { minWidth: 180 }), renderCell: (row) => row.recipients || "—" },
+          { key: "subject", header: "主题", width: proportional(2, { minWidth: 180 }) },
+          { key: "status", header: "状态", width: pixel(76), renderCell: (row) => STATUS[row.status] ?? row.status },
+          { key: "error", header: "错误", width: proportional(2, { minWidth: 160 }), renderCell: (row) => row.error || "—" },
+          { key: "message_id", header: "邮件编号", width: proportional(1, { minWidth: 140 }), renderCell: (row) => row.message_id || "—" },
+          { key: "attachment_mode", header: "附件", width: pixel(96), renderCell: (row) => ATTACHMENT[row.attachment_mode] ?? row.attachment_mode },
+          { key: "attachment_bytes", header: "大小", width: pixel(84), renderCell: (row) => formatBytes(row.attachment_bytes) },
         ]}
       />
     </VStack>
