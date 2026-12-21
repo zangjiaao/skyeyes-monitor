@@ -63,6 +63,12 @@ export interface BatchResume {
   cursor: string;
   /** 到这次暂停为止，连续遇到的限流次数。成功后清零。 */
   rateAttempts?: number;
+  /** X 组合达到翻页上限后，按词继续。本次查询变化时不能沿用旧游标。 */
+  xQuery?: string;
+  xStart?: number;
+  emptyPage?: boolean;
+  splitUntil?: number;
+  pendingX?: { records: CollectedRecord[]; next: BatchResume; complete?: boolean };
   /** 同一条连续失败后先搁置，等其余检索结束再试一次。 */
   parkedSteps?: number[];
   /** 下一条也失败过，整个来源在限流，不要再跳过别的检索。 */
@@ -70,6 +76,7 @@ export interface BatchResume {
 }
 
 export interface PageCheckpoint {
+  complete?: boolean;
   diagnostic?: SearchDiagnosticContext;
   records: CollectedRecord[];
   /** 这一页全部入库后，下次从这里继续。 */
@@ -91,11 +98,13 @@ export interface SearchDiagnosticContext {
 }
 
 export type SearchDiagnostic = SearchDiagnosticContext & {
-  event: "request" | "response" | "result" | "error" | "wait" | "skipped";
+  event: "request" | "response" | "result" | "cached" | "error" | "wait" | "skipped";
   delaySeconds?: number;
   reason?: string;
   status?: number;
   elapsedMs?: number;
+  estimatedCredits?: number;
+  truncated?: boolean;
   rawItems?: number;
   matchedItems?: number;
   rejectedItems?: number;
@@ -110,6 +119,8 @@ export interface SearchRequest {
   fetchImpl: typeof fetch;
   apiKey?: string;
   maxPages?: number;
+  groupX?: boolean;
+  xCoverage?: import("../sources/x-coverage").XCoverage;
   excludeRetweets?: boolean;
   /** Google News 版本列表，逗号分隔。空则用 en-US 和 zh-CN。 */
   googleNewsEditions?: string;

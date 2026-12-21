@@ -26,6 +26,7 @@ import { buildMonitorWorkbook, type ExcelRecord } from "../export/excel";
 import { runWindowDownloadPath, runWindowFilename, runWindowObjectKey } from "../export/run-file";
 import { errorMessage, log, logError, logWarn } from "../log";
 import { getProvider } from "../sources/registry";
+import { xCoverage } from "../sources/x-coverage";
 import { RateLimitError } from "../sources/x";
 import { GDELT_RATE_SLOT, GOOGLE_NEWS_RATE_SLOT, recordRateEvent, tryReserveSlot, tryReserveXSlot } from "../sources/x-rate";
 import { interpretRecord } from "../ai/interpret";
@@ -175,7 +176,7 @@ function isRetryable(error: unknown): boolean {
   if (error instanceof RateLimitError || error instanceof DeferredBatchError) return true;
   if (error instanceof SyntaxError) return true;
   if (!(error instanceof Error)) return false;
-  return /限流|429|\b[45]\d\d\b|network|ECONN|fetch failed|未配置 TWITTERAPI_IO_KEY|Unexpected token|JSON/i.test(error.message);
+  return /限流|429|\b[45]\d\d\b|network|ECONN|fetch failed|未配置 TWEXAPI_KEY|Unexpected token|JSON/i.test(error.message);
 }
 
 export class ActiveRunError extends Error {
@@ -564,6 +565,8 @@ export async function startRun(env: Env, input: {
   }
   await env.DB.prepare("UPDATE runs SET scope_json = ? WHERE id = ?").bind(JSON.stringify({
     mode: countryIds ? "selected" : "all",
+    // A global daily report must include X records already collected by earlier manual jobs.
+    reportWindowX: input.trigger === "schedule" && !input.jobId && !countryIds && settings.sources.x && settings.xIncremental,
     countries: countries.results.map((country) => ({ id: country.id, name: country.name })),
     targetCount: targetRows.length,
   }), runId).run();
@@ -965,6 +968,20 @@ async function storeCollected(env: Env, input: {
   });
   if (!(await ownsBatch(env, input.batchId, input.leaseToken))) return null;
   const inserted = await runChunk(env.DB, statements);
+  // A global duplicate can still be a new match for another target. Only link
+  // exact tweet identities, never fuzzy reposts or different IDs with similar text.
+  const hits = unique.slice(0, processed)
+    .filter(r => r.source === "x" && r.matchedTargetId && r.matchedTerm)
+    .map(r => [r.dedupeKey, r.matchedTargetId, r.matchedTarget, r.matchedTerm]);
+  if (hits.length) {
+    await env.DB.prepare(
+      `INSERT OR IGNORE INTO x_additional_matches (record_id, target_id, target_name, term)
+       SELECT r.id, hit.value ->> 1, hit.value ->> 2, hit.value ->> 3
+       FROM json_each(?) AS hit JOIN records r ON r.dedupe_key = (hit.value ->> 0)
+       WHERE r.deleted_at IS NULL AND (r.matched_target_id IS NOT (hit.value ->> 1)
+           OR r.matched_term IS NOT (hit.value ->> 3))`,
+    ).bind(JSON.stringify(hits)).run();
+  }
   const added = inserted.reduce((sum, item, index) => {
     if (kept[index]?.excludeReason) return sum;
     return sum + (item.meta.changes ?? 0);
@@ -1020,6 +1037,13 @@ function parseResume(raw: string | null | undefined, source: SourceId): BatchRes
       step: value.step,
       page: Number.isInteger(value.page) && value.page > 0 ? value.page : 0,
       cursor: typeof value.cursor === "string" ? value.cursor : "",
+      ...(source === "x" && typeof value.xQuery === "string" ? {
+        xQuery: value.xQuery,
+        xStart: value.xStart,
+        emptyPage: value.emptyPage,
+        splitUntil: value.splitUntil,
+        pendingX: value.pendingX,
+      } : {}),
       ...(rateAttempts ? { rateAttempts } : {}),
       ...(parkedSteps.length > 0 ? { parkedSteps } : {}),
       ...(value.rateHold === true ? { rateHold: true } : {}),
@@ -1211,8 +1235,12 @@ export async function processBatch(env: Env, runId: string, batchId: string): Pr
       countryName: country.name,
       // Workers 里的 fetch 必须绑定 globalThis，否则会报 Illegal invocation。
       fetchImpl: globalThis.fetch.bind(globalThis),
-      apiKey: batch.source === "x" ? env.TWITTERAPI_IO_KEY : undefined,
+      apiKey: batch.source === "x" ? env.TWEXAPI_KEY : undefined,
       maxPages: settings.xMaxPages,
+      groupX: settings.xGroupSearch,
+      xCoverage: batch.source === "x" && settings.xIncremental
+        ? xCoverage(env.DB, [rulesFromSettings(settings), settings.relevanceEnabled, settings.relevanceThreshold, settings.xGroupSearch])
+        : undefined,
       excludeRetweets: settings.excludeRetweets,
       googleNewsEditions: settings.googleNewsEditions,
       sleepImpl: (ms) => pacing.sleep(ms),
@@ -1240,6 +1268,15 @@ export async function processBatch(env: Env, runId: string, batchId: string): Pr
         seenProviderFiltered = page.filtered;
         const callDelta = Math.max(0, page.calls - seenCalls);
         seenCalls = page.calls;
+        let nextResume = page.resume;
+        if (stored.deferred) {
+          nextResume = page.repeatResume ?? page.resume;
+          if (batch.source === "x" && page.repeatResume && stored.unprocessed > 0) {
+            // Only keep the unprocessed tail of an already paid page. No raw response or credentials.
+            const records = dedupeRecords(page.records).slice(-stored.unprocessed);
+            nextResume = { ...page.repeatResume, pendingX: { records, next: page.resume, complete: page.complete } };
+          }
+        }
         const saved = await env.DB.prepare(
           `UPDATE batches
            SET resume_json = ?, calls = calls + ?,
@@ -1250,10 +1287,10 @@ export async function processBatch(env: Env, runId: string, batchId: string): Pr
                items_added = items_added + ?
            WHERE id = ? AND lease_token = ? AND status = 'running'`,
         ).bind(
-          JSON.stringify(stored.deferred ? (page.repeatResume ?? page.resume) : page.resume),
+          JSON.stringify(nextResume),
           callDelta,
-          page.records.length,
-          page.records.length,
+          page.records.length - (nextResume.pendingX?.records.length ?? 0),
+          page.records.length - (nextResume.pendingX?.records.length ?? 0),
           stored.deduped,
           stored.filtered + providerFiltered,
           stored.added,
@@ -1272,7 +1309,6 @@ export async function processBatch(env: Env, runId: string, batchId: string): Pr
              WHERE id = ? AND status NOT IN ('cancelled')`,
           ).bind(stored.added, stored.relevanceFailures, runId).run();
         }
-        const nextResume = stored.deferred ? (page.repeatResume ?? page.resume) : page.resume;
         const pageDetails = {
           ...diagnosticOwner(page.diagnostic?.targetId), ...page.diagnostic,
           matchedItems: page.records.length, inserted: stored.inserted,
@@ -1711,6 +1747,16 @@ export async function storeExcel(env: Env, settings: AppSettings): Promise<{ byt
   return { bytes, key, truncated: loaded.truncated };
 }
 
+// Freeze the scheduled scope when starting the run. Do not widen manual runs, job
+// reports, other sources, or the country list used to address an email bucket.
+const REPORT_RECORDS_SQL = `(run_id = ? OR (source = 'x' AND country_id IN (
+  SELECT json_extract(country.value, '$.id')
+  FROM runs AS daily, json_each(daily.scope_json, '$.countries') AS country
+  WHERE daily.id = ? AND daily.trigger = 'schedule'
+    AND json_extract(daily.scope_json, '$.reportWindowX') = 1
+    AND records.collected_at <= daily.started_at
+))) AND ${DELIVERABLE_SQL} AND published_at >= ? AND published_at < ?`;
+
 export async function storeRunWindowExcel(
   env: Env,
   settings: AppSettings,
@@ -1721,8 +1767,8 @@ export async function storeRunWindowExcel(
   const key = runWindowObjectKey(run.id);
   const loaded = await loadExcelRecords(
     env.DB,
-    `run_id = ? AND ${DELIVERABLE_SQL} AND published_at >= ? AND published_at < ?`,
-    [run.id, run.windowStart, run.windowEnd],
+    REPORT_RECORDS_SQL,
+    [run.id, run.id, run.windowStart, run.windowEnd],
   );
   if (loaded.records.length === 0) {
     return { bytes: null, key, filename, truncated: false, count: 0 };
@@ -1743,24 +1789,27 @@ export async function storeRunWindowExcel(
   return { bytes, key, filename, truncated: loaded.truncated, count: loaded.records.length };
 }
 
-function scopeCountryIds(scopeJson: string | null): string[] {
-  if (!scopeJson) return [];
+function emailScope(scopeJson: string | null): { ids: string[]; reportWindowX: boolean } {
+  const empty = { ids: [], reportWindowX: false };
+  if (!scopeJson) return empty;
   try {
-    const parsed = JSON.parse(scopeJson) as { countries?: Array<{ id?: unknown }> };
-    if (!Array.isArray(parsed?.countries)) return [];
-    return parsed.countries
+    const parsed = JSON.parse(scopeJson) as { reportWindowX?: boolean; countries?: Array<{ id?: unknown }> };
+    if (!Array.isArray(parsed?.countries)) return empty;
+    const ids = parsed.countries
       .map((country) => (typeof country?.id === "string" ? country.id : ""))
       .filter((id) => id.length > 0);
+    return { ids, reportWindowX: parsed.reportWindowX === true };
   } catch {
-    return [];
+    return empty;
   }
 }
 
-async function loadRunEmailGroups(env: Env, runId: string): Promise<EmailGroup[]> {
+async function loadRunEmailGroups(env: Env, runId: string): Promise<{ groups: EmailGroup[]; reportWindowX: boolean }> {
   const run = await env.DB.prepare("SELECT scope_json FROM runs WHERE id = ?")
     .bind(runId)
     .first<{ scope_json: string | null }>();
-  let ids = scopeCountryIds(run?.scope_json ?? null);
+  const scope = emailScope(run?.scope_json ?? null);
+  let ids = scope.ids;
   if (ids.length === 0) {
     const fromBatches = await env.DB.prepare(
       "SELECT DISTINCT country_id AS id FROM batches WHERE run_id = ? AND country_id != ''",
@@ -1773,7 +1822,7 @@ async function loadRunEmailGroups(env: Env, runId: string): Promise<EmailGroup[]
     ).bind(runId).all<{ id: string }>();
     ids = fromRecords.results.map((row) => row.id);
   }
-  if (ids.length === 0) return [];
+  if (ids.length === 0) return { groups: [], reportWindowX: false };
   const marks = ids.map(() => "?").join(", ");
   const countries = await env.DB.prepare(
     `SELECT id, name FROM countries WHERE delivery = 'email' AND id IN (${marks})`,
@@ -1791,11 +1840,12 @@ async function loadRunEmailGroups(env: Env, runId: string): Promise<EmailGroup[]
     if (!list.includes(link.email)) list.push(link.email);
     emails.set(link.country_id, list);
   }
-  return countries.results.map((country) => ({
+  const groups = countries.results.map((country) => ({
     id: country.id,
     name: country.name,
     emails: emails.get(country.id) ?? [],
   }));
+  return { groups, reportWindowX: scope.reportWindowX };
 }
 
 async function bucketBatchHealth(
@@ -1826,8 +1876,8 @@ async function workbookForGroups(
   const marks = groups.map(() => "?").join(", ");
   const loaded = await loadExcelRecords(
     env.DB,
-    `run_id = ? AND ${DELIVERABLE_SQL} AND published_at >= ? AND published_at < ? AND country_id IN (${marks})`,
-    [run.id, run.windowStart, run.windowEnd, ...groups.map((group) => group.id)],
+    `${REPORT_RECORDS_SQL} AND country_id IN (${marks})`,
+    [run.id, run.id, run.windowStart, run.windowEnd, ...groups.map((group) => group.id)],
   );
   if (loaded.records.length === 0) return { bytes: null, truncated: false };
   const windowEnd = new Date(run.windowEnd);
@@ -1907,7 +1957,7 @@ async function sendRunDigestEmails(
   let claimedAt: string | null = null;
   const recipients: string[] = [];
   try {
-    const groups = await loadRunEmailGroups(env, run.id);
+    const { groups, reportWindowX } = await loadRunEmailGroups(env, run.id);
     const unaddressed = groups.filter((group) => group.emails.length === 0).map((group) => group.name);
     if (unaddressed.length > 0) {
       const sentence = `这些分组配置了邮件，但没有启用的收件人：${unaddressed.join("、")}。`;
@@ -1963,7 +2013,7 @@ async function sendRunDigestEmails(
         input.notes,
         run.notes ?? "",
         bucketIncomplete ? "有批次未完成，已发送目前收集到的内容。" : "",
-        file.truncated ? `本轮新增 Excel 只保留最新 ${MAX_EXCEL_ROWS} 条。` : "",
+        file.truncated ? `本轮 Excel 只保留最新 ${MAX_EXCEL_ROWS} 条。` : "",
       ].filter((part, index, parts) => part && parts.indexOf(part) === index).join(" ");
       const countries = bucket.groupIds
         .map((id) => input.byCountry.get(id))
@@ -1971,6 +2021,7 @@ async function sendRunDigestEmails(
         .sort((left, right) => left.name.localeCompare(right.name, "zh"));
       const digest = buildDigest({
         incomplete: bucketIncomplete,
+        reportWindowX,
         windowStart: run.window_start,
         windowEnd: run.window_end,
         timeZone: settings.timeZone,
@@ -2093,9 +2144,9 @@ export async function resendRunDigest(env: Env, runId: string): Promise<{
   const grouped = await env.DB.prepare(
     `SELECT country_id, country_name, source, COUNT(*) AS n
      FROM records
-     WHERE run_id = ? AND ${DELIVERABLE_SQL} AND published_at >= ? AND published_at < ?
+     WHERE ${REPORT_RECORDS_SQL}
      GROUP BY country_id, country_name, source`,
-  ).bind(run.id, run.window_start, run.window_end).all<{ country_id: string; country_name: string; source: string; n: number }>();
+  ).bind(run.id, run.id, run.window_start, run.window_end).all<{ country_id: string; country_name: string; source: string; n: number }>();
   const byCountry = new Map<string, DigestCountry>();
   for (const row of grouped.results) {
     const current: DigestCountry = byCountry.get(row.country_id) ?? { name: row.country_name, added: 0, bySource: {} };
@@ -2197,13 +2248,13 @@ export async function finalizeRun(env: Env, runId: string, reason: "complete" | 
       windowStart: run.window_start,
       windowEnd: run.window_end,
     });
-    if (windowFile.truncated) notes = [notes, `本轮新增 Excel 只保留最新 ${MAX_EXCEL_ROWS} 条。`].filter(Boolean).join(" ");
+    if (windowFile.truncated) notes = [notes, `本轮 Excel 只保留最新 ${MAX_EXCEL_ROWS} 条。`].filter(Boolean).join(" ");
     const grouped = await env.DB.prepare(
       `SELECT country_id, country_name, source, COUNT(*) AS n
        FROM records
-       WHERE run_id = ? AND ${DELIVERABLE_SQL} AND published_at >= ? AND published_at < ?
+       WHERE ${REPORT_RECORDS_SQL}
        GROUP BY country_id, country_name, source`,
-    ).bind(runId, run.window_start, run.window_end).all<{ country_id: string; country_name: string; source: string; n: number }>();
+    ).bind(runId, runId, run.window_start, run.window_end).all<{ country_id: string; country_name: string; source: string; n: number }>();
     const byCountry = new Map<string, DigestCountry>();
     for (const row of grouped.results) {
       const current: DigestCountry = byCountry.get(row.country_id) ?? { name: row.country_name, added: 0, bySource: {} };

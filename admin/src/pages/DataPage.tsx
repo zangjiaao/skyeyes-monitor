@@ -17,6 +17,7 @@ interface RecordRow extends Record<string, unknown> {
   country_name: string;
   matched_target: string;
   matched_term: string;
+  other_matches?: string | null;
   author_name: string;
   author_handle: string;
   original_text: string;
@@ -619,7 +620,8 @@ export function DataPage() {
             header: "来源",
             renderCell: (row) => (row.news_edition ? `${row.source} ${row.news_edition}` : row.source),
           },
-          { key: "matched_target", header: "目标" },
+          { key: "matched_target", header: "目标", renderCell: (row) =>
+            row.other_matches ? `${row.matched_target} · 同时命中 ${row.other_matches}` : row.matched_target },
           { key: "matched_term", header: "检索词", renderCell: (row) => row.matched_term || "—" },
           { key: "author_name", header: "作者" },
           {

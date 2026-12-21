@@ -109,7 +109,7 @@ describe("子请求预算", () => {
         },
         fetchImpl: async () => {
           fetches += 1;
-          return Response.json({ articles: [], tweets: [], has_next_page: true, next_cursor: "p2" });
+          return Response.json({ articles: [], data: [], has_next_page: true, next_cursor: "p2" });
         },
       };
     };

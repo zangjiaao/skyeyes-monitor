@@ -87,7 +87,7 @@ function createHarness(options: {
     if (sql.includes("FROM countries")) {
       return { results: [{ name: "示例国家甲" }], first: { name: "示例国家甲" } };
     }
-    if (sql.includes("FROM runs")) {
+    if (sql.includes("FROM runs") && !sql.includes("FROM records")) {
       const id = binds.find((value) => typeof value === "string" && runs.some((run) => run.id === value));
       const matched = typeof id === "string"
         ? runs.filter((run) => run.id === id)

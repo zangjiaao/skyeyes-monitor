@@ -1,11 +1,12 @@
-import { fetchSearchPage, reportSearchResult } from "./diagnostics";
-import { buildXTermQuery, searchPlan } from "../domain/batch";
+import { fetchSearchPage } from "./diagnostics";
+import { planX } from "./x-plan";
+import { buildXQuery } from "../domain/batch";
 import { dedupeRecords, makeDedupeKey } from "../domain/dedupe";
 import { cleanText, verifyHit } from "../domain/terms";
-import type { CollectedRecord, QueryTarget, SearchRequest, SearchResult, SourceProvider } from "../domain/types";
+import type { BatchResume, CollectedRecord, QueryTarget, SearchDiagnosticContext, SearchRequest, SearchResult, SourceProvider } from "../domain/types";
 import { parseRetryAfter, rateAttemptIndex, retryDelaySeconds, shouldWaitInBatch, sleep } from "./x-rate";
 
-const ENDPOINT = "https://api.twitterapi.io/twitter/tweet/advanced_search";
+const ENDPOINT = "https://api.twexapi.io/twitter/advanced_search/page";
 
 export class RateLimitError extends Error {
   readonly delaySeconds: number;
@@ -34,7 +35,7 @@ export class RateLimitError extends Error {
 }
 
 interface TweetAuthor {
-  userName?: string;
+  screen_name?: string;
   name?: string;
   url?: string;
   followers?: number;
@@ -45,12 +46,17 @@ interface TweetAuthor {
 }
 
 interface Tweet {
+  tweet_id?: string;
+  full_text?: string;
+  created_at?: string;
+  user?: TweetAuthor;
+  is_paid_promotion?: boolean;
   id?: string;
   url?: string;
   text?: string;
   lang?: string;
   createdAt?: string;
-  author?: TweetAuthor;
+
   retweeted_tweet?: unknown;
   promoted?: boolean;
   isAd?: boolean;
@@ -81,11 +87,11 @@ export function tweetsToRecords(
 ): CollectedRecord[] {
   const records: CollectedRecord[] = [];
   for (const tweet of tweets) {
-    const id = tweet.id?.trim() ?? "";
+    const id = tweet.tweet_id?.trim() || tweet.id?.trim() || "";
     const url = tweet.url?.trim() || (id ? `https://x.com/i/status/${id}` : "");
-    const text = cleanText(tweet.text?.trim() ?? "");
+    const text = cleanText(tweet.full_text?.trim() || tweet.text?.trim() || "");
     if (!url || !text) continue;
-    const handle = tweet.author?.userName?.trim() ?? "";
+    const handle = tweet.user?.screen_name?.trim() ?? "";
     const matched = { id: target.id, name: target.name };
     const retweet = Boolean(tweet.retweeted_tweet) || /^rt\s+@/i.test(text);
     records.push({
@@ -98,14 +104,14 @@ export function tweetsToRecords(
       matchedTarget: matched.name,
       matchedTerm: term,
       authorHandle: handle,
-      authorName: tweet.author?.name?.trim() ?? "",
-      authorUrl: tweet.author?.url?.trim() || (handle ? `https://x.com/${handle}` : ""),
-      authorFollowers: readFollowers(tweet.author),
-      authorCreatedAt: parseXCreatedAt(tweet.author?.createdAt ?? tweet.author?.created_at),
+      authorName: tweet.user?.name?.trim() ?? "",
+      authorUrl: tweet.user?.url?.trim() || (handle ? `https://x.com/${handle}` : ""),
+      authorFollowers: readFollowers(tweet.user),
+      authorCreatedAt: parseXCreatedAt(tweet.user?.createdAt ?? tweet.user?.created_at),
       isRetweet: retweet,
-      isAd: tweet.promoted === true || tweet.isAd === true || tweet.is_promoted === true,
+      isAd: tweet.is_paid_promotion === true || tweet.promoted === true || tweet.isAd === true || tweet.is_promoted === true,
       text,
-      publishedAt: parseXCreatedAt(tweet.createdAt),
+      publishedAt: parseXCreatedAt(tweet.created_at ?? tweet.createdAt),
       sourceLang: tweet.lang?.trim() || null,
     });
   }
@@ -127,108 +133,176 @@ async function noteRateLimit(
   }
 }
 
+interface TwexPage {
+  tweets: Tweet[];
+  token: string;
+  more: boolean;
+  rejected: boolean;
+}
+
+async function readPage(
+  request: SearchRequest, diagnostic: SearchDiagnosticContext, cursor: string,
+  counters: { calls: number; consecutive: number; waits: number },
+): Promise<TwexPage | null> {
+  const response = await fetchSearchPage(request, diagnostic, new URL(ENDPOINT), {
+    method: "POST",
+    redirect: "error",
+    headers: { Authorization: "Bearer " + request.apiKey, "Content-Type": "application/json" },
+    body: JSON.stringify({ searchTerms: [diagnostic.query], sortBy: "Latest", ...(cursor ? { next_cursor: cursor } : {}) }),
+  });
+  counters.calls++;
+  if (response.status === 429 || response.status === 503) {
+    const retryAfterSeconds = parseRetryAfter(response.headers.get("Retry-After"), Date.now());
+    const delaySeconds = retryDelaySeconds({ attempt: counters.consecutive, retryAfterSeconds });
+    const recorded = await noteRateLimit(request, response.status, retryAfterSeconds, delaySeconds);
+    counters.consecutive++;
+    if (shouldWaitInBatch(delaySeconds, counters.waits)) {
+      counters.waits++;
+      await request.onDiagnostic?.({ ...diagnostic, event: "wait", delaySeconds, reason: "TwexAPI 限流或繁忙，等待重试" });
+      await (request.sleepImpl ?? sleep)(delaySeconds * 1000);
+      return null;
+    }
+    throw new RateLimitError(`TwexAPI 限流 ${response.status}`, {
+      delaySeconds, retryAfterSeconds, recorded, rateAttempts: counters.consecutive,
+    });
+  }
+  const canSplit = diagnostic.terms.length > 1;
+  const rejected = canSplit && [400, 413, 422].includes(response.status);
+  if (!response.ok && !rejected) throw new Error(`TwexAPI HTTP ${response.status}`);
+  counters.consecutive = 0;
+  counters.waits = 0;
+  const payload = rejected ? { data: [] } : asRecord(await response.json());
+  if (!Array.isArray(payload?.data) || (payload.code != null && payload.code !== 200)) {
+    throw new Error("TwexAPI 搜索响应异常");
+  }
+  const tweets = payload.data as Tweet[];
+  if (tweets.some(tweet => !tweet || !(tweet.tweet_id || tweet.id || tweet.url) || !(tweet.full_text || tweet.text))
+      || (payload.has_next_page != null && typeof payload.has_next_page !== "boolean")) {
+    throw new Error("TwexAPI 搜索响应异常");
+  }
+  const token = typeof payload.next_cursor === "string" ? payload.next_cursor : "";
+  const more = payload.has_next_page === true || (payload.has_next_page == null && !!token);
+  return { tweets, token, more, rejected };
+}
+
 export const xProvider: SourceProvider = {
   id: "x",
   async search(request: SearchRequest): Promise<SearchResult> {
-    if (!request.apiKey) {
-      throw new Error("未配置 TWITTERAPI_IO_KEY");
-    }
+    if (!request.apiKey) throw new Error("未配置 TWEXAPI_KEY");
     const maxPages = request.maxPages ?? 5;
     const records: CollectedRecord[] = [];
-    let calls = 0;
     let filtered = 0;
-    let waits = 0;
-    let consecutive = rateAttemptIndex(request.rateAttempt ?? request.resume?.rateAttempts);
-    const pause = request.sleepImpl ?? sleep;
-    const plan = searchPlan(request.targets);
+    const counters = { calls: 0, waits: 0, consecutive: rateAttemptIndex(request.rateAttempt ?? request.resume?.rateAttempts) };
+    const groups = planX(request);
+    // Only identical requests may share an answer. Each target still verifies its own hits.
+    const unique = new Set<string>();
+    const repeated = new Set<string>();
+    for (const group of groups) {
+      if (unique.has(group.query)) repeated.add(group.query);
+      unique.add(group.query);
+    }
+    const shared = new Map<string, TwexPage>();
+    let cacheBudget = 2 * 1024 * 1024;
     const resume = request.resume?.source === "x" ? request.resume : null;
-    let stepIndex = resume?.step ?? 0;
-    let pageIndex = resume?.page ?? 0;
-    let cursor = resume?.cursor ?? "";
-    for (; stepIndex < plan.length; stepIndex += 1) {
-      const step = plan[stepIndex];
-      const query = buildXTermQuery(step.target, step.term, request.window, {
-        excludeRetweets: request.excludeRetweets !== false,
-      });
-      if (!query) {
-        pageIndex = 0;
-        cursor = "";
-        continue;
-      }
-      for (; pageIndex < maxPages; pageIndex += 1) {
-        const url = new URL(ENDPOINT);
-        url.searchParams.set("query", query);
-        url.searchParams.set("queryType", "Latest");
-        if (cursor) url.searchParams.set("cursor", cursor);
-        const diagnostic = { matchMode: step.target.matchMode ?? "phrase", targetId: step.target.id, terms: [step.term], query, step: stepIndex, page: pageIndex };
-        let response: Response;
-        for (;;) {
-          response = await fetchSearchPage(request, diagnostic, url, {
-            headers: { "X-API-Key": request.apiKey },
-          });
-          calls += 1;
-          if (response.status !== 429 && response.status !== 503) break;
-          const retryAfterSeconds = parseRetryAfter(response.headers.get("Retry-After"), Date.now());
-          const delaySeconds = retryDelaySeconds({
-            attempt: consecutive,
-            retryAfterSeconds,
-          });
-          const recorded = await noteRateLimit(request, response.status, retryAfterSeconds, delaySeconds);
-          consecutive += 1;
-          if (shouldWaitInBatch(delaySeconds, waits)) {
-            waits += 1;
-            await request.onDiagnostic?.({ ...diagnostic, event: "wait", delaySeconds, reason: "X 接口限流，当前调用内等待重试" });
-            await pause(delaySeconds * 1000);
-            continue;
+    // Never send an old provider's cursor to TwexAPI.
+    let state: BatchResume = resume?.xQuery ? resume : { source: "x", step: 0, page: 0, cursor: "" };
+    for (const group of groups) {
+      if (group.end <= state.step) continue;
+      while (state.step < group.end) {
+        const split = state.splitUntil === group.end && group.terms.length > 1
+          && state.step >= group.start && state.step - group.start < group.terms.length;
+        const index = split ? state.step - group.start : 0;
+        const terms = split ? [group.terms[index]] : group.terms;
+        const target = group.target;
+        const step = split ? state.step : group.start;
+        const continuing = state.step === step && (state.page > 0 || state.pendingX || state.emptyPage);
+        const prior = continuing && state.xStart != null ? state.xStart : undefined;
+        const xStart = prior != null && state.xQuery === buildXQuery(target, terms, { ...request.window, start: new Date(prior) }, request)
+          ? prior
+          : await request.xCoverage?.start(target, terms, request.window) ?? request.window.start.getTime();
+        const window = { ...request.window, start: new Date(xStart) };
+        const query = buildXQuery(target, terms, window, request);
+        const same = state.xQuery === query && state.step === step;
+        const page = same ? state.page : 0;
+        const cursor = same ? state.cursor : "";
+        const diagnostic = { matchMode: target.matchMode ?? "phrase", targetId: target.id, terms, query, step, page };
+        const current: BatchResume = { source: "x", step, page, cursor, xStart, xQuery: query, ...(split ? { splitUntil: group.end } : {}) };
+        if (same && state.pendingX && state.pendingX.records.every(r => r.matchedTargetId === target.id)) {
+          const { next, records: remaining } = state.pendingX;
+          if (request.onPage) {
+            await request.onPage({ diagnostic, records: remaining, resume: next, repeatResume: current, calls: counters.calls, filtered, complete: state.pendingX.complete });
+          } else {
+            records.push(...remaining);
           }
-          throw new RateLimitError(`twitterapi.io 限流 ${response.status}`, {
-            delaySeconds,
-            retryAfterSeconds,
-            recorded,
-            rateAttempts: consecutive,
-          });
+          if (state.pendingX.complete) await request.xCoverage?.complete(target, terms, request.window);
+          state = next;
+          continue;
         }
-        if (!response.ok) {
-          const detail = await response.text();
-          throw new Error(`twitterapi.io ${response.status}: ${detail.slice(0, 300)}`);
+        const canSplit = terms.length > 1;
+        const cacheKey = JSON.stringify([query, cursor]);
+        const cached = shared.get(cacheKey);
+        const result = cached ?? await readPage(request, diagnostic, cursor, counters);
+        if (!result) continue;
+        const { tweets, more, token, rejected } = result;
+        if (!cached && repeated.has(group.query) && !rejected && (tweets.length || !more)) {
+          const bytes = JSON.stringify(result).length * 2;
+          if (bytes <= cacheBudget) {
+            shared.set(cacheKey, result);
+            cacheBudget -= bytes;
+          }
         }
-        consecutive = 0;
-        waits = 0;
-        const payload = asRecord(await response.json());
-        const tweets = Array.isArray(payload?.tweets) ? payload.tweets as Tweet[] : [];
         const pageRecords: CollectedRecord[] = [];
-        for (const record of tweetsToRecords(tweets, request, step.target, step.term)) {
+        const preferred = terms.reduce((a, b) => a.length >= b.length ? a : b);
+        const local = { ...target, terms, query: preferred };
+        for (const record of tweetsToRecords(tweets, request, target, terms[0])) {
           const verdict = verifyHit({
-            text: record.text,
-            authorHandle: record.authorHandle,
-            target: step.target,
-            queriedTerm: step.term,
+            text: record.text, authorHandle: record.authorHandle, target: local, queriedTerm: preferred,
           });
           if (!verdict.ok || !verdict.term) {
-            filtered += 1;
+            filtered++;
             continue;
           }
           pageRecords.push({ ...record, matchedTerm: verdict.term });
         }
-        await reportSearchResult(request, diagnostic, tweets.length, pageRecords.length);
-        const hasNext = payload?.has_next_page === true;
-        const next = typeof payload?.next_cursor === "string" ? payload.next_cursor : "";
-        const finishedTerm = !hasNext || !next || next === cursor;
-        const repeatResume = { source: "x" as const, step: stepIndex, page: pageIndex, cursor };
-        const nextResume = finishedTerm
-          ? { source: "x" as const, step: stepIndex + 1, page: 0, cursor: "" }
-          : { source: "x" as const, step: stepIndex, page: pageIndex + 1, cursor: next };
+        // TwexAPI sometimes keeps issuing fresh cursors even on consecutive empty pages.
+        const empty = tweets.length === 0;
+        const confirmEmpty = empty && more && !(same && state.emptyPage);
+        const advance = !empty && more && token && token !== cursor && page + 1 < maxPages;
+        const fallback = rejected || (!empty && more && !advance && canSplit);
+        const truncated = more && !advance && !confirmEmpty && !fallback;
+        let next: BatchResume;
+        if (confirmEmpty) {
+          // Retry the same cursor once: moving to the advertised token can skip results.
+          next = { ...current, emptyPage: true };
+        } else if (advance) {
+          next = { ...current, page: page + 1, cursor: token };
+        } else if (fallback) {
+          next = { source: "x", step: group.start, page: 0, cursor: "", xQuery: query, splitUntil: group.end };
+        } else if (split && index + 1 < group.terms.length) {
+          next = { ...current, step: step + 1, page: 0, cursor: "", xStart: undefined };
+        } else {
+          next = { source: "x", step: group.end, page: 0, cursor: "", xQuery: query };
+        }
+        if (!rejected) {
+          const cost = target.kind === "handle" && !target.excludeTerms?.length ? 5 : 15;
+          await request.onDiagnostic?.({
+            ...diagnostic, event: cached ? "cached" : "result", rawItems: tweets.length, matchedItems: pageRecords.length,
+            rejectedItems: tweets.length - pageRecords.length, estimatedCredits: cached ? 0 : Math.max(1, tweets.length) * cost, truncated,
+          });
+        }
+        if (fallback) {
+          await request.onDiagnostic?.({ ...diagnostic, event: "skipped", reason: "组合无法完整覆盖，切换到逐词检索" });
+        }
+        const complete = !more && !rejected;
         if (request.onPage) {
-          await request.onPage({ diagnostic, records: pageRecords, resume: nextResume, repeatResume, calls, filtered });
+          await request.onPage({ diagnostic, records: pageRecords, resume: next, repeatResume: current, calls: counters.calls, filtered, complete });
         } else {
           records.push(...pageRecords);
         }
-        if (finishedTerm) break;
-        cursor = next;
+        if (complete) await request.xCoverage?.complete(target, terms, request.window);
+        state = next;
       }
-      pageIndex = 0;
-      cursor = "";
     }
-    return { records: dedupeRecords(records), calls, filtered };
+    return { records: dedupeRecords(records), calls: counters.calls, filtered };
   },
 };

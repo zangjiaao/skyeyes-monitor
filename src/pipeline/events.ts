@@ -27,6 +27,8 @@ export async function recordRunEvent(db: D1Database, input: {
            wait_reason = CASE WHEN ? IN ('batch deferred', 'source query wait') THEN ? WHEN ? IN ('batch started', 'source query request', 'batch done') THEN NULL ELSE wait_reason END,
            current_query_json = CASE WHEN ? = 1 THEN ? ELSE current_query_json END,
            items_received = items_received + ?,
+           estimated_credits = estimated_credits + ?,
+           incomplete_queries = incomplete_queries + ?,
            queries_done = CASE WHEN ? = 'batch done' THEN queries_total ELSE MAX(queries_done, ?) END
          WHERE id = ? AND run_id = ?`,
       ).bind(
@@ -34,6 +36,8 @@ export async function recordRunEvent(db: D1Database, input: {
         input.type, details.reason ?? null, input.type,
         typeof details.targetId === "string" ? 1 : 0, JSON.stringify(details),
         input.type === "source query result" ? Number(details.rawItems ?? 0) : 0,
+        input.type === "source query result" ? Number(details.estimatedCredits ?? 0) : 0,
+        input.type === "source query result" && details.truncated === true ? 1 : 0,
         input.type, Number(details.nextStep ?? 0), input.batchId, input.runId,
       ));
     }

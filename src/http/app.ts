@@ -358,6 +358,8 @@ async function loadRateLimit(db: D1Database, now: Date, options: { xQps: number;
 }
 
 interface RunProgress {
+  estimatedCredits: number;
+  incompleteQueries: number;
   received: number;
   calls: number;
   queriesDone: number;
@@ -375,6 +377,7 @@ interface RunProgress {
 }
 
 const EMPTY_PROGRESS: RunProgress = {
+  estimatedCredits: 0, incompleteQueries: 0,
   received: 0, calls: 0, queriesDone: 0, queriesTotal: 0,
   pending: 0,
   enqueued: 0,
@@ -399,6 +402,7 @@ async function attachRunProgress<T extends { id: string }>(db: D1Database, runs:
        SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END) AS done,
        SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
        SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled,
+       SUM(estimated_credits) AS estimatedCredits, SUM(incomplete_queries) AS incompleteQueries,
        SUM(items_received) AS received, SUM(calls) AS calls,
        SUM(queries_done) AS queriesDone, SUM(queries_total) AS queriesTotal,
        SUM(items_fetched) AS fetched,
@@ -420,6 +424,7 @@ async function attachRunProgress<T extends { id: string }>(db: D1Database, runs:
       translation_failed: translationFailures.get(run.id) ?? 0,
       progress: row
         ? {
+          estimatedCredits: row.estimatedCredits ?? 0, incompleteQueries: row.incompleteQueries ?? 0,
           received: row.received ?? 0, calls: row.calls ?? 0,
           queriesDone: row.queriesDone ?? 0, queriesTotal: row.queriesTotal ?? 0,
           pending: row.pending ?? 0,
@@ -548,9 +553,9 @@ export function createApp(): Hono<{ Bindings: Env; Variables: AppVars }> {
       rateLimit,
       sources: {
         x: {
-          label: "X / twitterapi.io",
+          label: "X / TwexAPI",
           enabled: settings.sources.x,
-          configured: Boolean(c.env.TWITTERAPI_IO_KEY),
+          configured: Boolean(c.env.TWEXAPI_KEY),
           healthy: health.get("x")?.status !== "failed",
           lastError: health.get("x")?.error ?? null,
           lastStatus: health.get("x")?.status ?? null,
@@ -1342,7 +1347,7 @@ export function createApp(): Hono<{ Bindings: Env; Variables: AppVars }> {
     return c.json({
       run: (await attachRunProgress(c.env.DB, [run]))[0],
       stallReason: runStallReason(run),
-      batches: batches.results.map((batch) => ({ ...batch, activity: batchActivity(batch, run.status), waitReason: batch.wait_reason ?? null, query: parseObject(batch.current_query_json) })),
+      batches: batches.results.map(({ resume_json: _privateCheckpoint, ...batch }) => ({ ...batch, activity: batchActivity(batch, run.status), waitReason: batch.wait_reason ?? null, query: parseObject(batch.current_query_json) })),
       records: stats, issues: issues.results,
     });
   });

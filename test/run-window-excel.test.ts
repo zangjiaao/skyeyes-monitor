@@ -126,6 +126,16 @@ describe("本轮窗口 Excel", () => {
     expect(windowSheets["示例国家甲"][1][1]).toBe("2026-10-12 14:00");
     expect(windowSheets["示例国家甲"][0][1]).toBe("发布时间（Asia/Shanghai, UTC+8）");
 
+    const dailyId = "daily-x";
+    insertRun.run(dailyId, dailyId, windowStart, windowEnd, windowEnd, windowEnd, windowEnd);
+    const setScope = (countryId: string) => sqlite.prepare(
+      "UPDATE runs SET trigger = 'schedule', scope_json = ? WHERE id = ?",
+    ).run(JSON.stringify({ reportWindowX: true, countries: [{ id: countryId }] }), dailyId);
+    setScope("country_demo_beta");
+    expect((await storeRunWindowExcel(env, settings, { id: dailyId, windowStart, windowEnd })).count).toBe(0);
+    setScope("country_demo_alpha");
+    expect((await storeRunWindowExcel(env, settings, { id: dailyId, windowStart, windowEnd })).count).toBe(1);
+
     const parsed = XLSX.read(files.get(windowFile.key)!, { type: "array", cellDates: true });
     const published = parsed.Sheets["示例国家甲"]?.B2;
     expect(published?.t === "d" || published?.t === "n").toBe(true);

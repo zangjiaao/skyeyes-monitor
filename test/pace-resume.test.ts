@@ -218,6 +218,8 @@ function createMemory(options: {
     translation_enabled: "0",
     relevance_enabled: "0",
     x_qps: "0.2",
+    x_group_search: "0",
+    x_incremental: "0",
     x_max_pages: "5",
     gdelt_min_interval_sec: "6",
     queue_concurrency: "4",
@@ -454,6 +456,7 @@ function createMemory(options: {
       });
       return result(null, 1);
     }
+    if (sql.includes("INSERT OR IGNORE INTO x_additional_matches")) return result(null, 0, []);
     if (sql.includes("INSERT INTO api_usage") || sql.includes("INSERT INTO rate_events")) {
       return result(null, 1);
     }
@@ -532,7 +535,7 @@ function createMemory(options: {
   const env = {
     ENVIRONMENT: "development",
     EXCEL_FILENAME: "skyeyes.xlsx",
-    TWITTERAPI_IO_KEY: "test-key",
+    TWEXAPI_KEY: "test-key",
     DEEPSEEK_API_KEY: options.deepseekKey ?? "",
     AI: {
       async run() {
@@ -579,20 +582,18 @@ describe("推迟不消耗队列重试", () => {
       clock += ms;
     };
     const fetches: string[] = [];
-    globalThis.fetch = async (input) => {
-      const url = new URL(String(input));
-      fetches.push(`${url.searchParams.get("query")}|${url.searchParams.get("cursor") ?? ""}`);
-      const query = url.searchParams.get("query") ?? "";
+    globalThis.fetch = async (_, init) => {
+      const { searchTerms: [query], next_cursor: cursor = "" } = JSON.parse(String(init?.body));
+      fetches.push(`${query}|${cursor}`);
       const term = query.includes("beta signal") ? "beta" : "alpha";
-      const cursor = url.searchParams.get("cursor") ?? "";
       const page = cursor ? Number(cursor.slice(1)) : 1;
       return Response.json({
-        tweets: [{
+        data: [{
           id: `${term}-${page}`,
           text: `${term} signal coverage continues across the monitored region today ${page}`,
           url: `https://x.com/a/status/${term}-${page}`,
           createdAt: "Tue Oct 13 12:00:00 +0000 2026",
-          author: { userName: "reporter", name: "Reporter" },
+          user: { screen_name: "reporter", name: "Reporter" },
         }],
         has_next_page: page < 5,
         next_cursor: page < 5 ? `p${page + 1}` : "",
@@ -750,7 +751,7 @@ describe("子请求预算", () => {
     expect(memory.records.length).toBeGreaterThan(0);
   });
 
-  it("同一页的翻译超出预算时先入库已完成的条目，下次重抓这一页并补上剩下的", async () => {
+  it.each(["google_news", "x"] as const)("%s 翻译超出预算后续跑，X 直接处理已付费页面剩余条目", async (source) => {
     let clock = Date.parse("2026-10-14T03:00:00.000Z");
     Date.now = () => clock;
     let rss = 0;
@@ -784,6 +785,10 @@ describe("子请求预算", () => {
         });
       }
       rss += 1;
+      if (source === "x") return Response.json({
+        data: titles.map((text, i) => ({ tweet_id: String(i), text, created_at: "2026-10-13T12:00:00Z" })),
+        has_next_page: false,
+      });
       const items = titles.map((title, index) => `<item>
         <title>${title}</title>
         <link>https://news.example/story-${index}</link>
@@ -793,7 +798,7 @@ describe("子请求预算", () => {
       return new Response(`<?xml version="1.0"?><rss><channel>${items}</channel></rss>`);
     };
     const memory = createMemory({
-      source: "google_news",
+      source,
       terms: "alpha signal",
       deepseekKey: "test-key",
       settings: {
@@ -813,7 +818,7 @@ describe("子请求预算", () => {
     expect(deepseek).toBe(3);
     expect(memory.records).toHaveLength(3);
     expect(memory.batch.attempts).toBe(0);
-    expect(JSON.parse(memory.batch.resume_json ?? "{}")).toMatchObject({ source: "google_news", step: 0 });
+    expect(JSON.parse(memory.batch.resume_json ?? "{}")).toMatchObject({ source, step: 0 });
     expect(memory.wakes[0]?.delaySeconds).toBe(1);
 
     const wake = memory.wakes.shift();
@@ -822,7 +827,7 @@ describe("子请求预算", () => {
     expect(second).toBe("ack");
     expect(memory.retries).toHaveLength(0);
     expect(memory.batch.status).toBe("done");
-    expect(rss).toBe(2);
+    expect(rss).toBe(source === "x" ? 1 : 2);
     expect(deepseek).toBe(4);
     expect(memory.records).toHaveLength(4);
     expect(memory.batch.attempts).toBe(1);
@@ -832,20 +837,18 @@ describe("子请求预算", () => {
     let clock = Date.parse("2026-10-14T03:00:00.000Z");
     Date.now = () => clock;
     const fetches: string[] = [];
-    globalThis.fetch = async (input) => {
-      const url = new URL(String(input));
-      const query = url.searchParams.get("query") ?? "";
-      const cursor = url.searchParams.get("cursor") ?? "";
+    globalThis.fetch = async (_, init) => {
+      const { searchTerms: [query], next_cursor: cursor = "" } = JSON.parse(String(init?.body));
       fetches.push(`${query}|${cursor}`);
       const term = query.includes("beta signal") ? "beta" : "alpha";
       const page = cursor ? Number(cursor.slice(1)) : 1;
       return Response.json({
-        tweets: [{
+        data: [{
           id: `${term}-${page}`,
           text: `${term} signal coverage continues across the monitored region today ${page}`,
           url: `https://x.com/a/status/${term}-${page}`,
           createdAt: "Tue Oct 13 12:00:00 +0000 2026",
-          author: { userName: "reporter", name: "Reporter" },
+          user: { screen_name: "reporter", name: "Reporter" },
         }],
         has_next_page: page < 5,
         next_cursor: page < 5 ? `p${page + 1}` : "",
