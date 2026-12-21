@@ -290,7 +290,7 @@ describe("数据分级保留与分批清理", () => {
   it("每小时 Cron 会顺带清理过期数据", async () => {
     const sqlite = openDatabase();
     const db = asD1(sqlite);
-    sqlite.prepare("INSERT INTO settings (key, value) VALUES ('schedule_hour', '23') ON CONFLICT(key) DO UPDATE SET value = excluded.value").run();
+    sqlite.prepare("UPDATE collect_jobs SET schedule_hour = 23 WHERE id = 'default-daily'").run();
     insertRun(sqlite, { id: "run-old", status: "completed", startedAt: "2026-10-01T00:00:00.000Z", finishedAt: "2026-10-01T00:10:00.000Z" });
     insertRecord(sqlite, { id: "expired-1", runId: "run-old", collectedAt: "2026-10-01T00:05:00.000Z" });
 

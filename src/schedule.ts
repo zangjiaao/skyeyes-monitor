@@ -1,51 +1,28 @@
 import { loadSettings } from "./config/settings";
-import { decideSchedule, rollingWindow } from "./domain/time";
+import { getZonedParts, rollingWindow } from "./domain/time";
 import { log, logError } from "./log";
 import { STUCK_BATCH_GRACE_MS } from "./pipeline/queue-batch";
-import { runDueCollectJobs } from "./jobs/collect";
-import { ActiveRunError, finalizeOverdue, requeueStuckBatches, startRun } from "./pipeline/run";
+import { hasDueCollectJobs, loadScheduleOverview, runDueCollectJobs } from "./jobs/collect";
+import { finalizeOverdue, requeueStuckBatches, startRun } from "./pipeline/run";
 import { pruneExpiredData } from "./records/retention";
 
 export async function handleScheduled(env: Env, scheduledTime: number): Promise<void> {
   const now = new Date(scheduledTime);
   const settings = await loadSettings(env.DB);
-  const decision = decideSchedule(now, {
-    timeZone: settings.timeZone,
-    scheduleHour: settings.scheduleHour,
-    windowHours: settings.windowHours,
-  });
-  await finalizeOverdue(env, now, { yieldToNextRun: decision.due });
+  const due = await hasDueCollectJobs(env.DB, settings.timeZone, now);
+  await finalizeOverdue(env, now, { yieldToNextRun: due });
   try {
     await requeueStuckBatches(env, { now, minAgeMs: STUCK_BATCH_GRACE_MS });
   } catch (error) {
     logError("requeue stuck batches failed", error);
   }
+  const zoned = getZonedParts(now, settings.timeZone);
   console.log(JSON.stringify({
     message: "hourly cron",
-    due: decision.due,
-    slotKey: decision.slotKey,
-    scheduleHour: settings.scheduleHour,
+    due,
+    hour: zoned.hour,
     timeZone: settings.timeZone,
   }));
-  let scheduleError: unknown = null;
-  if (decision.due) {
-    try {
-      await startRun(env, {
-        trigger: "schedule",
-        now,
-        slotKey: decision.slotKey,
-        windowStart: decision.start,
-        windowEnd: decision.end,
-      });
-    } catch (error) {
-      if (error instanceof ActiveRunError) {
-        log("schedule skipped because a run is active", { activeRunId: error.activeRunId, slotKey: decision.slotKey });
-      } else {
-        logError("scheduled run failed", error, { slotKey: decision.slotKey });
-        scheduleError = error;
-      }
-    }
-  }
   try {
     await runDueCollectJobs(env, now);
   } catch (error) {
@@ -61,7 +38,6 @@ export async function handleScheduled(env: Env, scheduledTime: number): Promise<
   } catch (error) {
     logError("prune expired data failed", error);
   }
-  if (scheduleError) throw scheduleError;
 }
 
 export async function startManualRun(env: Env, now = new Date(), options: { confirm?: boolean; countryIds?: string[] } = {}): Promise<{
@@ -76,7 +52,8 @@ export async function startManualRun(env: Env, now = new Date(), options: { conf
     logError("requeue stuck batches failed", error);
   }
   const settings = await loadSettings(env.DB);
-  const window = rollingWindow(now, settings.windowHours);
+  const schedule = await loadScheduleOverview(env.DB, settings, now);
+  const window = rollingWindow(now, schedule.windowHours);
   const started = await startRun(env, {
     trigger: "manual",
     now,

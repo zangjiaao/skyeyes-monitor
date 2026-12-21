@@ -62,9 +62,21 @@ describe("采集任务", () => {
     h.sqlite.close();
   });
 
-  it("到点启动定时任务；全局小时未到时不跑全局任务，已有运行则跳过", async () => {
+  it("迁移自动创建默认每日全量定时任务；到点只启动已启用的定时任务，已有运行则跳过", async () => {
     const h = harness();
-    h.sqlite.prepare("INSERT INTO settings (key, value) VALUES ('schedule_hour', '4') ON CONFLICT(key) DO UPDATE SET value = excluded.value").run();
+    const initial = await h.app.request("/api/jobs", {}, h.env, h.ctx);
+    const initialBody = await initial.json() as { jobs: Array<{ id: string; name: string; schedule_hour: number }>; timeZone: string };
+    expect(initialBody.timeZone).toBe("Asia/Shanghai");
+    expect(initialBody.jobs).toHaveLength(1);
+    expect(initialBody.jobs[0]).toMatchObject({ id: "default-daily", name: "每日全量采集", schedule_hour: 10 });
+
+    // 把默认任务改到 4 点，验证 10 点只跑自定义定时任务
+    await h.app.request("/api/jobs/default-daily", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ scheduleHour: 4 }),
+    }, h.env, h.ctx);
+
     const created = await h.app.request("/api/jobs", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -90,6 +102,20 @@ describe("采集任务", () => {
     expect(runs[0].slot_key).toBe(`job:${job.id}:2026-11-05T10`);
 
     await handleScheduled(h.env, tenShanghai + 60_000);
+    expect(h.sqlite.prepare("SELECT COUNT(*) AS n FROM runs").get()).toMatchObject({ n: 1 });
+
+    // 停用全部定时任务后，不再触发自动采集
+    await h.app.request("/api/jobs/default-daily", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ enabled: false }),
+    }, h.env, h.ctx);
+    await h.app.request(`/api/jobs/${job.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ enabled: false }),
+    }, h.env, h.ctx);
+    await handleScheduled(h.env, Date.parse("2026-11-06T02:00:00.000Z"));
     expect(h.sqlite.prepare("SELECT COUNT(*) AS n FROM runs").get()).toMatchObject({ n: 1 });
     h.sqlite.close();
   });

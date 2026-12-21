@@ -1,7 +1,16 @@
-import { loadSettings } from "../config/settings";
+import { loadSettings, type AppSettings } from "../config/settings";
 import { getZonedParts, rollingWindow, decideSchedule } from "../domain/time";
 import { log, logError } from "../log";
 import { ActiveRunError, RunScopeError, parseRunCountryIds, startRun } from "../pipeline/run";
+
+export const DEFAULT_DAILY_JOB_ID = "default-daily";
+
+export interface ScheduleOverview {
+  scheduleHour: number;
+  windowHours: number;
+  nextRun: Date | null;
+  slotKey: string;
+}
 
 export type JobKind = "schedule" | "manual";
 
@@ -205,11 +214,84 @@ export async function startCollectJob(
   return { runId: started.runId, batches: started.batches, enqueued: started.enqueued, warning: started.warning };
 }
 
+export async function loadScheduleOverview(
+  db: D1Database,
+  settings: Pick<AppSettings, "timeZone" | "scheduleHour" | "windowHours">,
+  now = new Date(),
+): Promise<ScheduleOverview> {
+  try {
+    const rows = await db.prepare(
+      `SELECT id, schedule_hour, window_hours, country_ids
+       FROM collect_jobs
+       WHERE kind = 'schedule' AND enabled = 1 AND schedule_hour IS NOT NULL
+       ORDER BY CASE WHEN country_ids = '[]' THEN 0 ELSE 1 END, schedule_hour ASC, created_at ASC`,
+    ).all<{ id: string; schedule_hour: number; window_hours: number | null; country_ids: string }>();
+
+    if (rows.results.length === 0) {
+      const fallback = decideSchedule(now, {
+        timeZone: settings.timeZone,
+        scheduleHour: settings.scheduleHour,
+        windowHours: settings.windowHours,
+      });
+      return {
+        scheduleHour: settings.scheduleHour,
+        windowHours: settings.windowHours,
+        nextRun: null,
+        slotKey: fallback.slotKey,
+      };
+    }
+
+    const primary = rows.results[0]!;
+    const primaryWindow = primary.window_hours ?? settings.windowHours;
+    let earliest: Date | null = null;
+    let earliestSlot = "";
+    for (const row of rows.results) {
+      const decision = decideSchedule(now, {
+        timeZone: settings.timeZone,
+        scheduleHour: row.schedule_hour,
+        windowHours: row.window_hours ?? settings.windowHours,
+      });
+      if (!earliest || decision.nextRun < earliest) {
+        earliest = decision.nextRun;
+        earliestSlot = decision.slotKey;
+      }
+    }
+    return {
+      scheduleHour: primary.schedule_hour,
+      windowHours: primaryWindow,
+      nextRun: earliest,
+      slotKey: earliestSlot,
+    };
+  } catch {
+    const fallback = decideSchedule(now, {
+      timeZone: settings.timeZone,
+      scheduleHour: settings.scheduleHour,
+      windowHours: settings.windowHours,
+    });
+    return {
+      scheduleHour: settings.scheduleHour,
+      windowHours: settings.windowHours,
+      nextRun: fallback.nextRun,
+      slotKey: fallback.slotKey,
+    };
+  }
+}
+
+export async function hasDueCollectJobs(db: D1Database, timeZone: string, now: Date): Promise<boolean> {
+  const hour = getZonedParts(now, timeZone).hour;
+  const row = await db.prepare(
+    "SELECT id FROM collect_jobs WHERE kind = 'schedule' AND enabled = 1 AND schedule_hour = ? LIMIT 1",
+  ).bind(hour).first<{ id: string }>();
+  return Boolean(row);
+}
+
 export async function runDueCollectJobs(env: Env, now: Date): Promise<void> {
   const settings = await loadSettings(env.DB);
   const hour = getZonedParts(now, settings.timeZone).hour;
   const jobs = await env.DB.prepare(
-    "SELECT id, name, schedule_hour FROM collect_jobs WHERE kind = 'schedule' AND enabled = 1 AND schedule_hour = ?",
+    `SELECT id, name, schedule_hour FROM collect_jobs
+     WHERE kind = 'schedule' AND enabled = 1 AND schedule_hour = ?
+     ORDER BY CASE WHEN country_ids = '[]' THEN 0 ELSE 1 END, created_at ASC`,
   ).bind(hour).all<{ id: string; name: string }>();
   for (const job of jobs.results) {
     try {

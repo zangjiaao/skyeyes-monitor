@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
@@ -26,53 +25,35 @@ interface Job extends Record<string, unknown> {
   schedule_hour: number | null;
   window_hours: number | null;
   countryIds: string[];
-  builtin?: boolean;
 }
-
-interface GlobalSchedule {
-  scheduleHour: string;
-  windowHours: string;
-  timeZone: string;
-  emailEnabled: boolean;
-}
-
-const BUILTIN_JOB_ID = "__builtin_daily_schedule__";
 
 const KINDS = [
-  { value: "manual", label: "手动" },
   { value: "schedule", label: "定时" },
+  { value: "manual", label: "手动" },
 ];
 
-function formatHour(hour: number | null | undefined, timeZone?: string): string {
+function formatHour(hour: number | null | undefined, timeZone: string): string {
   if (hour == null || !Number.isFinite(hour)) return "—";
-  const label = `每天 ${String(hour).padStart(2, "0")}:00`;
-  return timeZone ? `${label}（${timeZone}）` : label;
+  return `每天 ${String(hour).padStart(2, "0")}:00（${timeZone}）`;
 }
 
 export function JobsPage() {
-  const navigate = useNavigate();
   const [jobs, setJobs] = useState<Job[]>([]);
   const [countries, setCountries] = useState<Country[]>([]);
-  const [globalSchedule, setGlobalSchedule] = useState<GlobalSchedule | null>(null);
+  const [timeZone, setTimeZone] = useState("Asia/Shanghai");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [open, setOpen] = useState(false);
   const [editingId, setEditingId] = useState("");
   const [name, setName] = useState("");
-  const [kind, setKind] = useState("manual");
-  const [hour, setHour] = useState("8");
-  const [windowHours, setWindowHours] = useState("");
+  const [kind, setKind] = useState("schedule");
+  const [hour, setHour] = useState("10");
+  const [windowHours, setWindowHours] = useState("24");
   const [allGroups, setAllGroups] = useState(true);
   const [countryIds, setCountryIds] = useState<string[]>([]);
   const [enabled, setEnabled] = useState(true);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState("");
-  const [globalOpen, setGlobalOpen] = useState(false);
-  const [globalHour, setGlobalHour] = useState("10");
-  const [globalWindow, setGlobalWindow] = useState("24");
-  const [globalEmail, setGlobalEmail] = useState(false);
-  const [globalSaving, setGlobalSaving] = useState(false);
-  const [globalError, setGlobalError] = useState("");
   const [runningId, setRunningId] = useState("");
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [pendingJobId, setPendingJobId] = useState("");
@@ -82,19 +63,12 @@ export function JobsPage() {
 
   function load() {
     return Promise.all([
-      api<{ jobs: Job[] }>("/api/jobs"),
+      api<{ jobs: Job[]; timeZone?: string }>("/api/jobs"),
       api<{ countries: Country[] }>("/api/countries"),
-      api<{ settings: Record<string, string> }>("/api/settings"),
-    ]).then(([jobPayload, countryPayload, settingsPayload]) => {
+    ]).then(([jobPayload, countryPayload]) => {
       setJobs(jobPayload.jobs);
+      if (jobPayload.timeZone) setTimeZone(jobPayload.timeZone);
       setCountries(countryPayload.countries);
-      const s = settingsPayload.settings;
-      setGlobalSchedule({
-        scheduleHour: s.schedule_hour ?? "10",
-        windowHours: s.window_hours ?? "24",
-        timeZone: s.timezone || "Asia/Shanghai",
-        emailEnabled: s.email_enabled === "1" || s.email_enabled === "true",
-      });
     });
   }
 
@@ -102,27 +76,12 @@ export function JobsPage() {
     load().catch((reason: Error) => setError(reason.message));
   }, []);
 
-  const builtinRow: Job | null = globalSchedule
-    ? {
-      id: BUILTIN_JOB_ID,
-      name: "全局每日采集（内置）",
-      kind: "schedule",
-      enabled: 1,
-      schedule_hour: Number(globalSchedule.scheduleHour),
-      window_hours: Number(globalSchedule.windowHours),
-      countryIds: [],
-      builtin: true,
-    }
-    : null;
-
-  const tableRows: Job[] = builtinRow ? [builtinRow, ...jobs] : jobs;
-
   function openCreate() {
     setEditingId("");
     setName("");
-    setKind("manual");
-    setHour("8");
-    setWindowHours("");
+    setKind("schedule");
+    setHour("10");
+    setWindowHours("24");
     setAllGroups(true);
     setCountryIds([]);
     setEnabled(true);
@@ -131,19 +90,11 @@ export function JobsPage() {
   }
 
   function openEdit(job: Job) {
-    if (job.builtin && globalSchedule) {
-      setGlobalHour(globalSchedule.scheduleHour);
-      setGlobalWindow(globalSchedule.windowHours);
-      setGlobalEmail(globalSchedule.emailEnabled);
-      setGlobalError("");
-      setGlobalOpen(true);
-      return;
-    }
     setEditingId(job.id);
     setName(job.name);
     setKind(job.kind);
-    setHour(job.schedule_hour == null ? "8" : String(job.schedule_hour));
-    setWindowHours(job.window_hours == null ? "" : String(job.window_hours));
+    setHour(job.schedule_hour == null ? "10" : String(job.schedule_hour));
+    setWindowHours(job.window_hours == null ? "24" : String(job.window_hours));
     setAllGroups(job.countryIds.length === 0);
     setCountryIds(job.countryIds);
     setEnabled(job.enabled === 1);
@@ -157,7 +108,7 @@ export function JobsPage() {
       kind,
       enabled,
       scheduleHour: kind === "schedule" ? Number(hour) : null,
-      windowHours: windowHours.trim() ? Number(windowHours) : null,
+      windowHours: windowHours.trim() ? Number(windowHours) : 24,
       countryIds: allGroups ? [] : countryIds,
     };
   }
@@ -181,41 +132,14 @@ export function JobsPage() {
     }
   }
 
-  async function saveGlobalSchedule() {
-    setGlobalSaving(true);
-    setGlobalError("");
-    try {
-      await api("/api/settings", {
-        method: "PUT",
-        body: JSON.stringify({
-          schedule_hour: globalHour.trim(),
-          window_hours: globalWindow.trim(),
-          email_enabled: globalEmail ? "1" : "0",
-        }),
-      });
-      setGlobalOpen(false);
-      setNotice("已更新全局每日采集计划");
-      await load();
-    } catch (reason) {
-      setGlobalError(reason instanceof Error ? reason.message : "保存失败");
-    } finally {
-      setGlobalSaving(false);
-    }
-  }
-
   async function runJob(id: string, confirm = false) {
     setRunningId(id);
     setError("");
     try {
-      const result = id === BUILTIN_JOB_ID
-        ? await api<{ runId: string; warning?: string | null }>("/api/runs", {
-          method: "POST",
-          body: JSON.stringify({ confirm }),
-        })
-        : await api<{ runId: string; warning?: string | null }>(`/api/jobs/${id}/run`, {
-          method: "POST",
-          body: JSON.stringify({ confirm }),
-        });
+      const result = await api<{ runId: string; warning?: string | null }>(`/api/jobs/${id}/run`, {
+        method: "POST",
+        body: JSON.stringify({ confirm }),
+      });
       setActiveRunId(null);
       setPendingJobId("");
       setNotice(result.warning ? `运行 ${result.runId} 已建立，部分批次没有入队` : `已开始运行 ${result.runId}`);
@@ -231,13 +155,9 @@ export function JobsPage() {
     }
   }
 
-  function groupLabel(row: Job): string {
-    if (row.builtin) {
-      const mail = globalSchedule?.emailEnabled ? "每日邮件已开" : "每日邮件已关";
-      return `全部启用分组（${enabledCountries.length} 个，${mail}）`;
-    }
-    if (row.countryIds.length === 0) return `全部启用分组（${enabledCountries.length} 个）`;
-    return row.countryIds.map((id) => countries.find((item) => item.id === id)?.name ?? id).join("、");
+  function groupLabel(ids: string[]): string {
+    if (ids.length === 0) return `全部启用分组（${enabledCountries.length} 个）`;
+    return ids.map((id) => countries.find((item) => item.id === id)?.name ?? id).join("、");
   }
 
   return (
@@ -245,7 +165,7 @@ export function JobsPage() {
       <VStack gap={1}>
         <Heading level={1}>采集任务</Heading>
         <Text type="body" color="secondary">
-          首行「全局每日采集（内置）」是系统默认的每日全量定时任务，按配置时区的整点自动采集全部启用分组并发送日报，无需额外创建。下方可按需新建自定义定时或手动任务；同一小时只能有一次采集在跑，已有运行时其余定时会跳过。
+          {`所有定时和手动采集任务都在这里统一管理。系统每小时整点按时区（${timeZone}）检查并启动到点且已启用的定时任务；同一小时只能有一次采集在跑，已有运行时其余定时会跳过。`}
         </Text>
       </VStack>
       {error ? <Banner status="error" title="操作失败" description={error} /> : null}
@@ -256,25 +176,17 @@ export function JobsPage() {
       <Table
         density="compact"
         idKey="id"
-        data={tableRows}
+        data={jobs}
         columns={[
           { key: "name", header: "名称" },
-          {
-            key: "kind",
-            header: "类型",
-            renderCell: (row) => (row.builtin ? "内置定时" : row.kind === "schedule" ? "自定义定时" : "手动"),
-          },
+          { key: "kind", header: "类型", renderCell: (row) => (row.kind === "schedule" ? "定时" : "手动") },
           {
             key: "schedule_hour",
             header: "运行时间",
-            renderCell: (row) => (row.kind === "schedule" ? formatHour(row.schedule_hour, globalSchedule?.timeZone) : "—"),
+            renderCell: (row) => (row.kind === "schedule" ? formatHour(row.schedule_hour, timeZone) : "—"),
           },
-          {
-            key: "window_hours",
-            header: "窗口",
-            renderCell: (row) => (row.window_hours == null ? "跟随全局" : `${row.window_hours} 小时`),
-          },
-          { key: "countryIds", header: "分组", renderCell: (row) => groupLabel(row) },
+          { key: "window_hours", header: "采集窗口", renderCell: (row) => `${row.window_hours ?? 24} 小时` },
+          { key: "countryIds", header: "分组", renderCell: (row) => groupLabel(row.countryIds) },
           { key: "enabled", header: "启用", renderCell: (row) => (row.enabled ? "是" : "否") },
           {
             key: "actions",
@@ -282,52 +194,18 @@ export function JobsPage() {
             renderCell: (row) => (
               <HStack gap={1}>
                 <Button label="立即运行" variant="primary" size="sm" isLoading={runningId === row.id} onClick={() => { void runJob(row.id); }} />
-                <Button label={row.builtin ? "修改计划" : "编辑"} variant="secondary" size="sm" onClick={() => openEdit(row)} />
-                {row.builtin ? null : (
-                  <Button label="删除" variant="destructive" size="sm" onClick={() => setDeleting(row)} />
-                )}
+                <Button label="编辑" variant="secondary" size="sm" onClick={() => openEdit(row)} />
+                <Button label="删除" variant="destructive" size="sm" onClick={() => setDeleting(row)} />
               </HStack>
             ),
           },
         ]}
       />
-      <Dialog isOpen={globalOpen} purpose="form" width={520} onOpenChange={(next) => { if (!globalSaving) setGlobalOpen(next); }}>
-        <VStack gap={3}>
-          <DialogHeader title="修改全局每日采集计划" onOpenChange={(next) => { if (!globalSaving) setGlobalOpen(next); }} />
-          {globalError ? <Banner status="error" title="无法保存" description={globalError} /> : null}
-          <Text type="body" color="secondary">
-            {`该任务由系统每小时 Cron 自动触发，当前时区为 ${globalSchedule?.timeZone ?? "Asia/Shanghai"}。这里的修改会同步写入系统配置并立即生效。`}
-          </Text>
-          <TextInput
-            label="每天运行小时（0–23）"
-            value={globalHour}
-            onChange={setGlobalHour}
-            isDisabled={globalSaving}
-          />
-          <TextInput
-            label="采集窗口小时（1–168）"
-            value={globalWindow}
-            onChange={setGlobalWindow}
-            isDisabled={globalSaving}
-          />
-          <CheckboxInput
-            label="发送每日邮件"
-            value={globalEmail}
-            onChange={setGlobalEmail}
-            isDisabled={globalSaving}
-          />
-          <HStack gap={2}>
-            <Button label="保存计划" variant="primary" isLoading={globalSaving} onClick={() => { void saveGlobalSchedule(); }} />
-            <Button label="前往完整配置" variant="secondary" isDisabled={globalSaving} onClick={() => { setGlobalOpen(false); navigate("/settings"); }} />
-            <Button label="取消" variant="ghost" isDisabled={globalSaving} onClick={() => setGlobalOpen(false)} />
-          </HStack>
-        </VStack>
-      </Dialog>
       <Dialog isOpen={open} purpose="form" width={640} onOpenChange={(next) => { if (!saving) setOpen(next); }}>
         <VStack gap={3}>
           <DialogHeader title={editingId ? "编辑任务" : "新建任务"} onOpenChange={(next) => { if (!saving) setOpen(next); }} />
           {formError ? <Banner status="error" title="无法保存" description={formError} /> : null}
-          <TextInput label="名称" value={name} onChange={setName} isDisabled={saving} description="例如：试跑某一分组" />
+          <TextInput label="名称" value={name} onChange={setName} isDisabled={saving} description="例如：每日全量采集、午间重点分组" />
           <Selector label="类型" value={kind} onChange={setKind} options={KINDS} isDisabled={saving} />
           {kind === "schedule" ? (
             <TextInput
@@ -335,7 +213,7 @@ export function JobsPage() {
               value={hour}
               onChange={setHour}
               isDisabled={saving}
-              description="配置时区的 0 到 23 点。和全局定时同一小时时，先开始的那次会占住运行，另一次会跳过。"
+              description={`时区 ${timeZone} 的 0 到 23 点。同一小时有多个任务时，先启动的会执行，其余会跳过。`}
             />
           ) : null}
           <TextInput
@@ -343,7 +221,7 @@ export function JobsPage() {
             value={windowHours}
             onChange={setWindowHours}
             isDisabled={saving}
-            description="留空则使用配置页的窗口。测试可以填 1 或 6。"
+            description="1 到 168 小时。日常监控常用 24，试跑可填 1 或 6。"
           />
           <CheckboxInput label="采集全部启用分组" value={allGroups} onChange={setAllGroups} isDisabled={saving} />
           {!allGroups ? (

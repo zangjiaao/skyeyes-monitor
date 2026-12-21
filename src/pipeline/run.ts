@@ -1,6 +1,7 @@
 import { recordRunEvent } from "./events";
 import { queryCount } from "./query-plan";
 import { loadSettings, type AppSettings } from "../config/settings";
+import { loadScheduleOverview } from "../jobs/collect";
 import { splitLines } from "../domain/terms";
 import { dedupeRecords } from "../domain/dedupe";
 import {
@@ -566,7 +567,7 @@ export async function startRun(env: Env, input: {
   await env.DB.prepare("UPDATE runs SET scope_json = ? WHERE id = ?").bind(JSON.stringify({
     mode: countryIds ? "selected" : "all",
     // A global daily report must include X records already collected by earlier manual jobs.
-    reportWindowX: input.trigger === "schedule" && !input.jobId && !countryIds && settings.sources.x && settings.xIncremental,
+    reportWindowX: input.trigger === "schedule" && !countryIds && settings.sources.x && settings.xIncremental,
     countries: countries.results.map((country) => ({ id: country.id, name: country.name })),
     targetCount: targetRows.length,
   }), runId).run();
@@ -1732,15 +1733,17 @@ async function loadExcelRecords(
 }
 
 export async function storeExcel(env: Env, settings: AppSettings): Promise<{ bytes: Uint8Array; key: string; truncated: boolean }> {
+  const now = new Date();
+  const schedule = await loadScheduleOverview(env.DB, settings, now);
   const countries = await env.DB.prepare("SELECT name FROM countries ORDER BY name").all<{ name: string }>();
   const loaded = await loadExcelRecords(env.DB, DELIVERABLE_SQL, []);
   const bytes = buildMonitorWorkbook({
     countries: countries.results,
     records: loaded.records,
-    reference: new Date(),
+    reference: now,
     timeZone: settings.timeZone,
-    scheduleHour: settings.scheduleHour,
-    windowHours: settings.windowHours,
+    scheduleHour: schedule.scheduleHour,
+    windowHours: schedule.windowHours,
   });
   const key = settings.excelKey || env.EXCEL_FILENAME || "skyeyes.xlsx";
   await env.EXPORTS.put(key, bytes, {
@@ -1777,13 +1780,15 @@ export async function storeRunWindowExcel(
   }
   const countries = await env.DB.prepare("SELECT name FROM countries ORDER BY name").all<{ name: string }>();
   const windowEnd = new Date(run.windowEnd);
+  const reference = Number.isNaN(windowEnd.getTime()) ? new Date() : windowEnd;
+  const schedule = await loadScheduleOverview(env.DB, settings, reference);
   const bytes = buildMonitorWorkbook({
     countries: countries.results,
     records: loaded.records,
-    reference: Number.isNaN(windowEnd.getTime()) ? new Date() : windowEnd,
+    reference,
     timeZone: settings.timeZone,
-    scheduleHour: settings.scheduleHour,
-    windowHours: settings.windowHours,
+    scheduleHour: schedule.scheduleHour,
+    windowHours: schedule.windowHours,
   });
   await env.EXPORTS.put(key, bytes, {
     httpMetadata: { contentType: EXCEL_TYPE },
@@ -1883,14 +1888,16 @@ async function workbookForGroups(
   );
   if (loaded.records.length === 0) return { bytes: null, truncated: false };
   const windowEnd = new Date(run.windowEnd);
+  const reference = Number.isNaN(windowEnd.getTime()) ? new Date() : windowEnd;
+  const schedule = await loadScheduleOverview(env.DB, settings, reference);
   return {
     bytes: buildMonitorWorkbook({
       countries: groups.map((group) => ({ name: group.name })),
       records: loaded.records,
-      reference: Number.isNaN(windowEnd.getTime()) ? new Date() : windowEnd,
+      reference,
       timeZone: settings.timeZone,
-      scheduleHour: settings.scheduleHour,
-      windowHours: settings.windowHours,
+      scheduleHour: schedule.scheduleHour,
+      windowHours: schedule.windowHours,
     }),
     truncated: loaded.truncated,
   };

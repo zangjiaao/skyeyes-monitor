@@ -17,10 +17,8 @@ interface Recipient extends Record<string, unknown> {
 }
 
 const FIELDS = [
-  ["schedule_hour", "每天运行小时（配置时区的整点）"],
-  ["window_hours", "采集窗口小时数"],
-  ["batch_size", "保留项。一次运行按来源各发一条采集链，不再用这个数字拆队列消息"],
   ["timezone", "时区"],
+  ["batch_size", "保留项。一次运行按来源各发一条采集链，不再用这个数字拆队列消息"],
   ["email_from", "发件人邮箱"],
   ["email_from_name", "发件人名称"],
   ["app_base_url", "站点地址（邮件里的下载链接）"],
@@ -84,7 +82,7 @@ export function SettingsPage() {
       <VStack gap={1}>
         <Heading level={1}>配置</Heading>
         <Text type="body" color="secondary">
-          修改后立即生效，不需要重新部署。Cron 每小时触发一次，到达这里设定的小时会采集全部启用分组。要按分组另定时，或随时开跑一次，用采集任务。密钥不会在这里显示。
+          修改后立即生效，不需要重新部署。定时与手动采集计划统一在「采集任务」页管理；这里维护时区、采集来源、过滤规则、数据保留和发信配置。密钥不会在这里显示。
         </Text>
       </VStack>
       {error ? <Banner status="error" title="保存失败" description={error} /> : null}
