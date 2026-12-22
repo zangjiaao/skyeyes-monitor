@@ -1,6 +1,14 @@
-import type { SourceId } from "../domain/types";
+import type { SourceId, XProviderId } from "../domain/types";
 import { assertTranslationFallbackModel, DEFAULT_TRANSLATION_FALLBACK_MODEL } from "../translate";
 import { canonicalGoogleNewsEditions, GOOGLE_NEWS_EDITION_LIMIT, parseGoogleNewsEditions } from "../sources/google-news";
+import {
+  APIFY_ACTOR_DEFAULT,
+  APIFY_MAX_POSTS_DEFAULT,
+  APIFY_MAX_POSTS_MAX,
+  APIFY_MAX_POSTS_MIN,
+  isValidApifyActor,
+  normalizeApifyActor,
+} from "../sources/x-apify";
 import {
   SUBREQUEST_BUDGET_DEFAULT,
   SUBREQUEST_BUDGET_MAX,
@@ -45,6 +53,9 @@ export const SETTING_DEFAULTS: Record<string, string> = {
   app_base_url: "",
   finalize_deadline_minutes: "60",
   x_max_pages: "5",
+  x_provider: "twexapi",
+  apify_actor: APIFY_ACTOR_DEFAULT,
+  apify_max_posts: String(APIFY_MAX_POSTS_DEFAULT),
   x_qps: String(X_QPS_DEFAULT),
   x_group_search: "0",
   x_incremental: "1",
@@ -93,6 +104,9 @@ export interface AppSettings {
   appBaseUrl: string;
   finalizeDeadlineMinutes: number;
   xMaxPages: number;
+  xProvider: XProviderId;
+  apifyActor: string;
+  apifyMaxPosts: number;
   xQps: number;
   xGroupSearch: boolean;
   xIncremental: boolean;
@@ -187,6 +201,11 @@ export function parseSettings(raw: Record<string, string>): AppSettings {
     appBaseUrl: merged.app_base_url.replace(/\/$/, ""),
     finalizeDeadlineMinutes: clampInt(merged.finalize_deadline_minutes, 60, 15, 180),
     xMaxPages: clampInt(merged.x_max_pages, 5, 1, 10),
+    xProvider: merged.x_provider === "apify" ? "apify" : "twexapi",
+    apifyActor: isValidApifyActor(normalizeApifyActor(merged.apify_actor))
+      ? normalizeApifyActor(merged.apify_actor)
+      : APIFY_ACTOR_DEFAULT,
+    apifyMaxPosts: clampInt(merged.apify_max_posts, APIFY_MAX_POSTS_DEFAULT, APIFY_MAX_POSTS_MIN, APIFY_MAX_POSTS_MAX),
     xIncremental: flag(merged.x_incremental, true),
     xGroupSearch: flag(merged.x_group_search, false),
     xQps: normalizeXQps(merged.x_qps),
@@ -316,6 +335,29 @@ export function validateSettingsPatch(patch: Record<string, unknown>): Record<st
   if (next.translation_fallback_model !== undefined) {
     if (!next.translation_fallback_model) next.translation_fallback_model = DEFAULT_TRANSLATION_FALLBACK_MODEL;
     assertTranslationFallbackModel(next.translation_fallback_model);
+  }
+  if (next.x_provider && next.x_provider !== "twexapi" && next.x_provider !== "apify") {
+    throw new Error("X 接口供应商只能是 twexapi 或 apify");
+  }
+  if (next.apify_actor !== undefined) {
+    if (!next.apify_actor) {
+      next.apify_actor = APIFY_ACTOR_DEFAULT;
+    } else {
+      const normalized = normalizeApifyActor(next.apify_actor);
+      if (!isValidApifyActor(normalized)) {
+        throw new Error("Apify Actor 格式应为 owner/name，例如 danek/twitter-scraper");
+      }
+      next.apify_actor = normalized;
+    }
+  }
+  if (next.apify_max_posts !== undefined) {
+    if (next.apify_max_posts === "") next.apify_max_posts = String(APIFY_MAX_POSTS_DEFAULT);
+    assertInt(
+      next.apify_max_posts,
+      APIFY_MAX_POSTS_MIN,
+      APIFY_MAX_POSTS_MAX,
+      `Apify 单次最大条数必须是 ${APIFY_MAX_POSTS_MIN} 到 ${APIFY_MAX_POSTS_MAX}`,
+    );
   }
   if (next.x_qps !== undefined) {
     if (next.x_qps === "") {

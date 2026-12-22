@@ -4,6 +4,9 @@ export type TargetKind = (typeof TARGET_KINDS)[number];
 export const SOURCE_IDS = ["x", "google_news", "gdelt"] as const;
 export type SourceId = (typeof SOURCE_IDS)[number];
 
+export const X_PROVIDER_IDS = ["twexapi", "apify"] as const;
+export type XProviderId = (typeof X_PROVIDER_IDS)[number];
+
 export const MATCH_MODES = ["phrase", "all_words", "any_word", "unfiltered"] as const;
 export type MatchMode = (typeof MATCH_MODES)[number];
 
@@ -118,6 +121,9 @@ export interface SearchRequest {
   countryName: string;
   fetchImpl: typeof fetch;
   apiKey?: string;
+  xProvider?: XProviderId;
+  apifyActor?: string;
+  apifyMaxPosts?: number;
   maxPages?: number;
   groupX?: boolean;
   xCoverage?: import("../sources/x-coverage").XCoverage;

@@ -550,9 +550,9 @@ export function createApp(): Hono<{ Bindings: Env; Variables: AppVars }> {
       rateLimit,
       sources: {
         x: {
-          label: "X / TwexAPI",
+          label: settings.xProvider === "apify" ? `X / Apify (${settings.apifyActor})` : "X / TwexAPI",
           enabled: settings.sources.x,
-          configured: Boolean(c.env.TWEXAPI_KEY),
+          configured: settings.xProvider === "apify" ? Boolean(c.env.APIFY_TOKEN) : Boolean(c.env.TWEXAPI_KEY),
           healthy: health.get("x")?.status !== "failed",
           lastError: health.get("x")?.error ?? null,
           lastStatus: health.get("x")?.status ?? null,

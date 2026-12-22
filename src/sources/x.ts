@@ -1,4 +1,5 @@
 import { fetchSearchPage } from "./diagnostics";
+import { apifyXProvider } from "./x-apify";
 import { planX } from "./x-plan";
 import { buildXQuery } from "../domain/batch";
 import { dedupeRecords, makeDedupeKey } from "../domain/dedupe";
@@ -197,6 +198,9 @@ async function readPage(
 export const xProvider: SourceProvider = {
   id: "x",
   async search(request: SearchRequest): Promise<SearchResult> {
+    if (request.xProvider === "apify") {
+      return apifyXProvider.search(request);
+    }
     if (!request.apiKey) throw new Error("未配置 TWEXAPI_KEY");
     const maxPages = request.maxPages ?? 5;
     const records: CollectedRecord[] = [];
