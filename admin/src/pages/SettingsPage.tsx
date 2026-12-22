@@ -127,6 +127,7 @@ export function SettingsPage() {
   }
 
   const aiProvider = values.ai_provider || "deepseek";
+  const xProvider = values.x_provider === "apify" ? "apify" : "twexapi";
 
   return (
     <VStack gap={4}>
@@ -178,29 +179,58 @@ export function SettingsPage() {
             <VStack gap={3}>
               <Heading level={2}>数据来源</Heading>
               <HStack gap={4} wrap="wrap">
-                <CheckboxInput label="启用 X（TwexAPI）" value={flag("x_enabled")} onChange={(checked) => setFlag("x_enabled", checked)} />
+                <CheckboxInput label="启用 X" value={flag("x_enabled")} onChange={(checked) => setFlag("x_enabled", checked)} />
                 <CheckboxInput label="启用 Google News" value={flag("google_news_enabled")} onChange={(checked) => setFlag("google_news_enabled", checked)} />
                 <CheckboxInput label="启用 GDELT" value={flag("gdelt_enabled")} onChange={(checked) => setFlag("gdelt_enabled", checked)} />
               </HStack>
               {flag("x_enabled") ? (
                 <VStack gap={3}>
-                  <TextInput
-                    label="TwexAPI 每秒请求数"
-                    value={values.x_qps ?? ""}
-                    onChange={(value) => setField("x_qps", value)}
-                    description="试用账号保持 0.1（每 10 秒 1 次）；付费套餐可按限额调高（最高 20）。"
+                  <Selector
+                    label="X 接口供应商"
+                    value={xProvider}
+                    onChange={(value) => setField("x_provider", value)}
+                    options={[
+                      { value: "apify", label: "Apify（推荐，稳定且支持按条计费）" },
+                      { value: "twexapi", label: "TwexAPI" },
+                    ]}
                   />
+                  {xProvider === "apify" ? (
+                    <VStack gap={3}>
+                      <Selector
+                        label="Apify Actor"
+                        value={values.apify_actor || "danek/twitter-scraper"}
+                        onChange={(value) => setField("apify_actor", value)}
+                        options={[
+                          { value: "danek/twitter-scraper", label: "danek/twitter-scraper（推荐：$0.0003/条，无按次费）" },
+                          { value: "apidojo/twitter-scraper-lite", label: "apidojo/twitter-scraper-lite（$0.016/次 + 按条）" },
+                        ]}
+                      />
+                      <TextInput
+                        label="单次检索最大条数"
+                        value={values.apify_max_posts ?? "50"}
+                        onChange={(value) => setField("apify_max_posts", value)}
+                        description="范围 5–200，默认 50。用于控制单条热门词的拉取上限和费用。"
+                      />
+                    </VStack>
+                  ) : (
+                    <TextInput
+                      label="TwexAPI 每秒请求数"
+                      value={values.x_qps ?? ""}
+                      onChange={(value) => setField("x_qps", value)}
+                      description="试用账号保持 0.1（每 10 秒 1 次）；付费套餐可按限额调高（最高 20）。"
+                    />
+                  )}
                   <CheckboxInput
                     label="X 增量检索"
                     value={flag("x_incremental")}
                     onChange={(checked) => setFlag("x_incremental", checked)}
-                    description="已完整覆盖的时段保留 30 分钟重叠，避免重复消耗积分。"
+                    description="已完整覆盖的时段保留 30 分钟重叠，避免重复抓取。"
                   />
                   <CheckboxInput
-                    label="试用 X 组合检索"
+                    label="X 组合检索（OR 合并词条）"
                     value={flag("x_group_search")}
                     onChange={(checked) => setFlag("x_group_search", checked)}
-                    description="将多个词条合并查询以减少请求数，结果可能与逐词检索略有差异。"
+                    description="将多个词条合并成一条 OR 查询，大幅减少请求次数与耗时；Apify 场景强烈建议开启。"
                   />
                 </VStack>
               ) : null}
