@@ -177,7 +177,8 @@ function isRetryable(error: unknown): boolean {
   if (error instanceof RateLimitError || error instanceof DeferredBatchError) return true;
   if (error instanceof SyntaxError) return true;
   if (!(error instanceof Error)) return false;
-  return /限流|429|\b[45]\d\d\b|network|ECONN|fetch failed|未配置 TWEXAPI_KEY|Unexpected token|JSON/i.test(error.message);
+  if (/未配置 (TWEXAPI_KEY|APIFY_TOKEN)|认证失败或额度不足|HTTP 40[123]/.test(error.message)) return false;
+  return /限流|429|\b[45]\d\d\b|network|ECONN|fetch failed|Unexpected token|JSON/i.test(error.message);
 }
 
 export class ActiveRunError extends Error {
@@ -1059,7 +1060,8 @@ async function paceSource(env: Env, source: SourceId, settings: AppSettings, inl
   const inline = Math.max(0, Math.floor(inlineLimitMs));
   const now = pacing.now();
   if (source === "x") {
-    const slot = await tryReserveXSlot(env.DB, settings.xQps, inline, now);
+    const qps = settings.xProvider === "apify" ? 1 : settings.xQps;
+    const slot = await tryReserveXSlot(env.DB, qps, inline, now);
     if (!slot.ok) throw new DeferredBatchError(Math.max(1, Math.ceil(slot.waitMs / 1000)), "等待 X 请求间隔");
     if (slot.waitMs > 0) { await onWait?.(slot.waitMs); await pacing.sleep(slot.waitMs); }
     return;
@@ -1237,7 +1239,12 @@ export async function processBatch(env: Env, runId: string, batchId: string): Pr
       countryName: country.name,
       // Workers 里的 fetch 必须绑定 globalThis，否则会报 Illegal invocation。
       fetchImpl: globalThis.fetch.bind(globalThis),
-      apiKey: batch.source === "x" ? env.TWEXAPI_KEY : undefined,
+      apiKey: batch.source === "x"
+        ? (settings.xProvider === "apify" ? env.APIFY_TOKEN : env.TWEXAPI_KEY)
+        : undefined,
+      xProvider: batch.source === "x" ? settings.xProvider : undefined,
+      apifyActor: batch.source === "x" ? settings.apifyActor : undefined,
+      apifyMaxPosts: batch.source === "x" ? settings.apifyMaxPosts : undefined,
       maxPages: settings.xMaxPages,
       groupX: settings.xGroupSearch,
       xCoverage: batch.source === "x" && settings.xIncremental
