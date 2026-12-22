@@ -45,6 +45,7 @@ describe("TwexAPI 检索计划", () => {
       fetchImpl: async (url, init) => {
         expect(String(url)).toBe("https://api.twexapi.io/twitter/advanced_search/page");
         expect(init?.method).toBe("POST");
+        expect(init?.redirect).toBe("manual");
         expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer test-only");
         const input = JSON.parse(String(init?.body));
         expect(input.sortBy).toBe("Latest");

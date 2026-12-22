@@ -146,7 +146,7 @@ async function readPage(
 ): Promise<TwexPage | null> {
   const response = await fetchSearchPage(request, diagnostic, new URL(ENDPOINT), {
     method: "POST",
-    redirect: "error",
+    redirect: "manual",
     headers: { Authorization: "Bearer " + request.apiKey, "Content-Type": "application/json" },
     body: JSON.stringify({ searchTerms: [diagnostic.query], sortBy: "Latest", ...(cursor ? { next_cursor: cursor } : {}) }),
   });
