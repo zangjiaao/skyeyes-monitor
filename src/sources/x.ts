@@ -7,6 +7,8 @@ import type { BatchResume, CollectedRecord, QueryTarget, SearchDiagnosticContext
 import { parseRetryAfter, rateAttemptIndex, retryDelaySeconds, shouldWaitInBatch, sleep } from "./x-rate";
 
 const ENDPOINT = "https://api.twexapi.io/twitter/advanced_search/page";
+const X_CURSOR_503_SKIP_AT = 2;
+const X_PAGE0_503_SKIP_AT = 5;
 
 export class RateLimitError extends Error {
   readonly delaySeconds: number;
@@ -138,6 +140,7 @@ interface TwexPage {
   token: string;
   more: boolean;
   rejected: boolean;
+  skipped503?: boolean;
 }
 
 async function readPage(
@@ -152,6 +155,12 @@ async function readPage(
   });
   counters.calls++;
   if (response.status === 429 || response.status === 503) {
+    const skipThreshold = diagnostic.page > 0 ? X_CURSOR_503_SKIP_AT : X_PAGE0_503_SKIP_AT;
+    if (response.status === 503 && counters.consecutive >= skipThreshold) {
+      counters.consecutive = 0;
+      counters.waits = 0;
+      return { tweets: [], token: "", more: false, rejected: false, skipped503: true };
+    }
     const retryAfterSeconds = parseRetryAfter(response.headers.get("Retry-After"), Date.now());
     const delaySeconds = retryDelaySeconds({ attempt: counters.consecutive, retryAfterSeconds });
     const recorded = await noteRateLimit(request, response.status, retryAfterSeconds, delaySeconds);
@@ -243,6 +252,24 @@ export const xProvider: SourceProvider = {
         const cached = shared.get(cacheKey);
         const result = cached ?? await readPage(request, diagnostic, cursor, counters);
         if (!result) continue;
+        if (result.skipped503) {
+          const next: BatchResume = split && index + 1 < group.terms.length
+            ? { ...current, step: step + 1, page: 0, cursor: "", xStart: undefined }
+            : { source: "x", step: group.end, page: 0, cursor: "", xQuery: query };
+          await request.onDiagnostic?.({
+            ...diagnostic,
+            event: "skipped",
+            status: 503,
+            reason: page > 0
+              ? "TwexAPI 翻页连续 503，跳过后续翻页继续下一条"
+              : "TwexAPI 连续 503 超过上限，本轮先跳过这条检索继续后续词条",
+          });
+          if (request.onPage) {
+            await request.onPage({ diagnostic, records: [], resume: next, repeatResume: current, calls: counters.calls, filtered, complete: false });
+          }
+          state = next;
+          continue;
+        }
         const { tweets, more, token, rejected } = result;
         if (!cached && repeated.has(group.query) && !rejected && (tweets.length || !more)) {
           const bytes = JSON.stringify(result).length * 2;

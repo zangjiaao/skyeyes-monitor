@@ -117,4 +117,65 @@ describe("TwexAPI 检索计划", () => {
       expect(checkpoint).not.toHaveBeenCalled();
     }
   });
+
+  it("翻页连续 503 时自动跳过后续翻页并继续下一条，不标记覆盖完成", async () => {
+    const complete = vi.fn();
+    const skipped: SearchDiagnostic[] = [];
+    const seen: Array<{ query: string; cursor?: string }> = [];
+    const result = await xProvider.search({
+      ...request(["first", "second"]),
+      groupX: false,
+      xCoverage: { start: async () => 1000000, complete },
+      sleepImpl: async () => {},
+      onDiagnostic: (event) => {
+        if (event.event === "skipped") skipped.push(event);
+      },
+      fetchImpl: async (_, init) => {
+        const body = JSON.parse(String(init?.body)) as { searchTerms: string[]; next_cursor?: string };
+        const query = body.searchTerms[0] ?? "";
+        seen.push({ query, cursor: body.next_cursor });
+        if (query.includes('"first"') && !body.next_cursor) {
+          return Response.json({
+            data: [{ tweet_id: "1", text: "first hit" }],
+            has_next_page: true,
+            next_cursor: "broken-cursor",
+          });
+        }
+        if (body.next_cursor === "broken-cursor") {
+          return new Response("upstream busy", { status: 503 });
+        }
+        return Response.json({
+          data: [{ tweet_id: "2", text: "second hit" }],
+          has_next_page: false,
+        });
+      },
+    });
+    expect(result.records.map((r) => r.matchedTerm)).toEqual(["first", "second"]);
+    expect(seen.filter((item) => item.cursor === "broken-cursor")).toHaveLength(3);
+    expect(skipped).toHaveLength(1);
+    expect(skipped[0]).toMatchObject({ event: "skipped", status: 503, page: 1 });
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(complete).toHaveBeenCalledWith(expect.anything(), ["second"], expect.anything());
+  });
+
+  it("首页连续 503 达到上限后跳过当前词继续下一条，防止卡死队列", async () => {
+    const skipped: SearchDiagnostic[] = [];
+    const result = await xProvider.search({
+      ...request(["stuck", "healthy"]),
+      groupX: false,
+      rateAttempt: 5,
+      sleepImpl: async () => {},
+      onDiagnostic: (event) => {
+        if (event.event === "skipped") skipped.push(event);
+      },
+      fetchImpl: async (_, init) => {
+        const query = JSON.parse(String(init?.body)).searchTerms[0] as string;
+        if (query.includes('"stuck"')) return new Response("busy", { status: 503 });
+        return Response.json({ data: [{ tweet_id: "9", text: "healthy hit" }], has_next_page: false });
+      },
+    });
+    expect(result.records.map((r) => r.matchedTerm)).toEqual(["healthy"]);
+    expect(skipped).toHaveLength(1);
+    expect(skipped[0]).toMatchObject({ event: "skipped", status: 503, page: 0 });
+  });
 });
