@@ -1,4 +1,15 @@
-import { batchActivity, parseObject, runStallReason } from "../monitoring/run-view";
+import {
+  batchActivity,
+  batchDurationSeconds,
+  buildBatchDiagnostic,
+  buildRunIssueSummary,
+  effectiveBatchQueriesDone,
+  parseObject,
+  parseResumeSummary,
+  runCollectionTiming,
+  runStallReason,
+  type RateLimitBucket,
+} from "../monitoring/run-view";
 import { Hono } from "hono";
 import { assertAllowedEmail, authenticate } from "../auth/access";
 import { EDITABLE_SETTINGS, SETTING_DEFAULTS, loadSettings, saveSettings, validateSettingsPatch } from "../config/settings";
@@ -392,54 +403,146 @@ const EMPTY_PROGRESS: RunProgress = {
   added: 0,
 };
 
-async function attachRunProgress<T extends { id: string }>(db: D1Database, runs: T[]): Promise<Array<T & { progress: RunProgress }>> {
+interface BatchSummaryRow {
+  id: string;
+  run_id: string;
+  source: string;
+  status: string;
+  created_at: string;
+  finished_at: string | null;
+  enqueued_at: string | null;
+  lease_expires_at: string | null;
+  next_wake_at: string | null;
+  last_activity_at: string | null;
+  phase: string | null;
+  error: string | null;
+  defer_count: number | null;
+  defer_wait_sec: number | null;
+  queries_done: number | null;
+  queries_total: number | null;
+  resume_json: string | null;
+  items_received: number | null;
+  items_fetched: number | null;
+  items_deduped: number | null;
+  items_filtered: number | null;
+  items_added: number | null;
+  calls: number | null;
+  estimated_credits: number | null;
+  incomplete_queries: number | null;
+}
+
+async function latestRetryErrorsByBatch(db: D1Database, batchIds: string[]): Promise<Map<string, string>> {
+  const result = new Map<string, string>();
+  if (batchIds.length === 0) return result;
+  const marks = batchIds.map(() => "?").join(", ");
+  const rows = await db.prepare(
+    `SELECT batch_id, details_json FROM run_events
+     WHERE batch_id IN (${marks}) AND type = 'batch retry'
+     ORDER BY id DESC LIMIT 200`,
+  ).bind(...batchIds).all<{ batch_id: string | null; details_json: string | null }>();
+  for (const row of rows.results) {
+    if (!row.batch_id || result.has(row.batch_id)) continue;
+    const parsed = parseObject(row.details_json);
+    const error = typeof parsed?.error === "string" ? parsed.error.trim() : "";
+    if (error) result.set(row.batch_id, error);
+  }
+  return result;
+}
+
+async function attachRunProgress<T extends { id: string }>(db: D1Database, runs: T[]): Promise<Array<T & {
+  scope: Record<string, unknown> | null;
+  translation_failed: number;
+  email_failed_count: number;
+  collection_ended_at: string | null;
+  collection_duration_sec: number | null;
+  issue_summary: string | null;
+  progress: RunProgress;
+}>> {
   if (runs.length === 0) return [];
   const marks = runs.map(() => "?").join(", ");
-  const rows = await db.prepare(
-    `SELECT run_id,
-       SUM(CASE WHEN status = 'queued' AND enqueued_at IS NULL THEN 1 ELSE 0 END) AS pending,
-       SUM(CASE WHEN status = 'queued' AND enqueued_at IS NOT NULL THEN 1 ELSE 0 END) AS enqueued,
-       SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END) AS running,
-       SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END) AS done,
-       SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
-       SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled,
-       SUM(estimated_credits) AS estimatedCredits, SUM(incomplete_queries) AS incompleteQueries,
-       SUM(items_received) AS received, SUM(calls) AS calls,
-       SUM(queries_done) AS queriesDone, SUM(queries_total) AS queriesTotal,
-       SUM(items_fetched) AS fetched,
-       SUM(items_deduped) AS deduped,
-       SUM(items_filtered) AS filtered,
-       SUM(items_added) AS added
-     FROM batches WHERE run_id IN (${marks}) GROUP BY run_id`,
-  ).bind(...runs.map((run) => run.id)).all<RunProgress & { run_id: string }>();
-  const issueRows = await db.prepare(
-    `SELECT run_id, COUNT(*) AS n FROM records WHERE run_id IN (${marks}) AND translation_status = 'translation_failed' GROUP BY run_id`,
-  ).bind(...runs.map((run) => run.id)).all<{ run_id: string; n: number }>();
+  const runIds = runs.map((run) => run.id);
+  const [batchRows, issueRows, emailFailRows] = await Promise.all([
+    db.prepare(
+      `SELECT id, run_id, source, status, created_at, finished_at, enqueued_at, lease_expires_at,
+              next_wake_at, last_activity_at, phase, error, defer_count, defer_wait_sec,
+              queries_done, queries_total, resume_json, items_received, items_fetched,
+              items_deduped, items_filtered, items_added, calls, estimated_credits, incomplete_queries
+       FROM batches WHERE run_id IN (${marks}) ORDER BY batch_index`,
+    ).bind(...runIds).all<BatchSummaryRow>(),
+    db.prepare(
+      `SELECT run_id, COUNT(*) AS n FROM records WHERE run_id IN (${marks}) AND translation_status = 'translation_failed' GROUP BY run_id`,
+    ).bind(...runIds).all<{ run_id: string; n: number }>(),
+    db.prepare(
+      `SELECT run_id, COUNT(*) AS n FROM email_log WHERE run_id IN (${marks}) AND kind = 'daily' AND status = 'failed' GROUP BY run_id`,
+    ).bind(...runIds).all<{ run_id: string; n: number }>(),
+  ]);
+  const failedRetryBatchIds = batchRows.results
+    .filter((item) => item.status === "failed" && item.error?.includes("超过重试次数"))
+    .map((item) => item.id);
+  const retryErrors = await latestRetryErrorsByBatch(db, failedRetryBatchIds);
   const translationFailures = new Map(issueRows.results.map((row) => [row.run_id, row.n]));
-  const byRun = new Map(rows.results.map((row) => [row.run_id, row]));
+  const emailFailures = new Map(emailFailRows.results.map((row) => [row.run_id, row.n]));
+  const batchesByRun = new Map<string, BatchSummaryRow[]>();
+  for (const item of batchRows.results) {
+    const list = batchesByRun.get(item.run_id) ?? [];
+    list.push(item);
+    batchesByRun.set(item.run_id, list);
+  }
+  const now = new Date();
   return runs.map((run) => {
-    const row = byRun.get(run.id);
+    const raw = run as Record<string, unknown>;
+    const runStatus = String(raw.status ?? "");
+    const list = batchesByRun.get(run.id) ?? [];
+    const progress: RunProgress = list.length === 0 ? { ...EMPTY_PROGRESS } : list.reduce<RunProgress>((acc, item) => {
+      if (item.status === "queued" && item.enqueued_at == null) acc.pending += 1;
+      else if (item.status === "queued") acc.enqueued += 1;
+      else if (item.status === "running") acc.running += 1;
+      else if (item.status === "done") acc.done += 1;
+      else if (item.status === "failed") acc.failed += 1;
+      else if (item.status === "cancelled") acc.cancelled += 1;
+      acc.estimatedCredits += item.estimated_credits ?? 0;
+      acc.incompleteQueries += item.incomplete_queries ?? 0;
+      acc.received += item.items_received ?? 0;
+      acc.calls += item.calls ?? 0;
+      acc.queriesDone += effectiveBatchQueriesDone(item);
+      acc.queriesTotal += item.queries_total ?? 0;
+      acc.fetched += item.items_fetched ?? 0;
+      acc.deduped += item.items_deduped ?? 0;
+      acc.filtered += item.items_filtered ?? 0;
+      acc.added += item.items_added ?? 0;
+      return acc;
+    }, { ...EMPTY_PROGRESS });
+    const timing = runCollectionTiming({
+      started_at: String(raw.started_at ?? ""),
+      finished_at: typeof raw.finished_at === "string" ? raw.finished_at : null,
+      status: runStatus,
+    }, list, now);
+    const translationFailed = translationFailures.get(run.id) ?? 0;
+    const relevanceFailed = Number(raw.relevance_failed ?? 0);
+    const emailFailedCount = emailFailures.get(run.id) ?? 0;
+    const issueSummary = buildRunIssueSummary({
+      emailStatus: typeof raw.email_status === "string" ? raw.email_status : null,
+      emailError: typeof raw.email_error === "string" ? raw.email_error : null,
+      emailFailedCount,
+      translationFailed,
+      relevanceFailed,
+      batches: list.map((item) => ({
+        source: item.source,
+        status: item.status,
+        error: item.error,
+        lastRetryError: retryErrors.get(item.id) ?? null,
+        stuckReason: batchActivity(item, runStatus, now).stuckReason,
+      })),
+    });
     return {
       ...run,
-      scope: parseObject((run as Record<string, unknown>).scope_json),
-      translation_failed: translationFailures.get(run.id) ?? 0,
-      progress: row
-        ? {
-          estimatedCredits: row.estimatedCredits ?? 0, incompleteQueries: row.incompleteQueries ?? 0,
-          received: row.received ?? 0, calls: row.calls ?? 0,
-          queriesDone: row.queriesDone ?? 0, queriesTotal: row.queriesTotal ?? 0,
-          pending: row.pending ?? 0,
-          enqueued: row.enqueued ?? 0,
-          running: row.running ?? 0,
-          done: row.done ?? 0,
-          failed: row.failed ?? 0,
-          cancelled: row.cancelled ?? 0,
-          fetched: row.fetched ?? 0,
-          deduped: row.deduped ?? 0,
-          filtered: row.filtered ?? 0,
-          added: row.added ?? 0,
-        }
-        : EMPTY_PROGRESS,
+      scope: parseObject(raw.scope_json),
+      translation_failed: translationFailed,
+      email_failed_count: emailFailedCount,
+      collection_ended_at: timing.collectionEndedAt,
+      collection_duration_sec: timing.collectionDurationSec,
+      issue_summary: issueSummary,
+      progress,
     };
   });
 }
@@ -1334,9 +1437,25 @@ export function createApp(): Hono<{ Bindings: Env; Variables: AppVars }> {
     const beforeText = c.req.query("before");
     const before = beforeText ? Number(beforeText) : null;
     if (before !== null && (!Number.isSafeInteger(before) || before < 1)) return c.json({ error: "记录游标无效" }, 400);
+    const sourceFilter = c.req.query("source") ?? "all";
+    if (!["all", "x", "google_news", "gdelt", "run"].includes(sourceFilter)) {
+      return c.json({ error: "来源筛选无效" }, 400);
+    }
+    const clauses = ["run_id = ?"];
+    const binds: Array<string | number> = [runId];
+    if (before !== null) {
+      clauses.push("id < ?");
+      binds.push(before);
+    }
+    if (sourceFilter === "run") {
+      clauses.push("source IS NULL");
+    } else if (sourceFilter !== "all") {
+      clauses.push("source = ?");
+      binds.push(sourceFilter);
+    }
     const rows = await c.env.DB.prepare(
-      `SELECT * FROM run_events WHERE run_id = ? ${before === null ? "" : "AND id < ?"} ORDER BY id DESC LIMIT 51`,
-    ).bind(...(before === null ? [runId] : [runId, before])).all<{ id: number; details_json: string }>();
+      `SELECT * FROM run_events WHERE ${clauses.join(" AND ")} ORDER BY id DESC LIMIT 51`,
+    ).bind(...binds).all<{ id: number; details_json: string }>();
     const events = rows.results.slice(0, 50).map((row) => ({ ...row, details: parseObject(row.details_json) ?? {} }));
     return c.json({ events, nextBefore: rows.results.length > 50 ? events[events.length - 1].id : null });
   });
@@ -1344,29 +1463,97 @@ export function createApp(): Hono<{ Bindings: Env; Variables: AppVars }> {
   app.get("/api/runs/:id", async (c) => {
     const runId = c.req.param("id");
     const run = await c.env.DB.prepare("SELECT * FROM runs WHERE id = ?").bind(runId)
-      .first<Record<string, unknown> & { id: string; status: string; started_at: string; deadline_at: string }>();
+      .first<Record<string, unknown> & { id: string; status: string; started_at: string; deadline_at: string; finished_at?: string | null }>();
     if (!run) return c.json({ error: "运行不存在" }, 404);
-    const batches = await c.env.DB.prepare(
-      `SELECT b.*, COALESCE(NULLIF(c.name, ''), '全部') AS country_name FROM batches b
-       LEFT JOIN countries c ON c.id = b.country_id WHERE b.run_id = ? ORDER BY b.batch_index`,
-    ).bind(runId).all<Record<string, unknown> & { status: string; created_at: string; current_query_json?: string }>();
-    const stats = await c.env.DB.prepare(
-      `SELECT COUNT(*) AS stored,
-        SUM(CASE WHEN ${DELIVERABLE_SQL} THEN 1 ELSE 0 END) AS deliverable,
-        SUM(CASE WHEN translation_status = 'translation_failed' THEN 1 ELSE 0 END) AS translationFailed,
-        SUM(CASE WHEN relevance_error IS NOT NULL AND relevance_error <> '' THEN 1 ELSE 0 END) AS relevanceFailed
-       FROM records WHERE run_id = ?`,
-    ).bind(runId).first();
-    const issues = await c.env.DB.prepare(
-      `SELECT id, source, matched_target, translation_error, relevance_error FROM records
-       WHERE run_id = ? AND (translation_status = 'translation_failed' OR (relevance_error IS NOT NULL AND relevance_error <> ''))
-       ORDER BY collected_at DESC LIMIT 20`,
-    ).bind(runId).all();
+    const [enrichedRun] = await attachRunProgress(c.env.DB, [run]);
+    const now = new Date();
+    const rateEndIso = enrichedRun.collection_ended_at ?? now.toISOString();
+    const [batches, stats, issues, rateRows] = await Promise.all([
+      c.env.DB.prepare(
+        `SELECT b.*, COALESCE(NULLIF(c.name, ''), '全部') AS country_name FROM batches b
+         LEFT JOIN countries c ON c.id = b.country_id WHERE b.run_id = ? ORDER BY b.batch_index`,
+      ).bind(runId).all<Record<string, unknown> & {
+        id: string;
+        source: string;
+        status: string;
+        created_at: string;
+        finished_at?: string | null;
+        error?: string | null;
+        wait_reason?: string | null;
+        defer_count?: number | null;
+        defer_wait_sec?: number | null;
+        queries_done?: number | null;
+        queries_total?: number | null;
+        resume_json?: string | null;
+        current_query_json?: string | null;
+      }>(),
+      c.env.DB.prepare(
+        `SELECT COUNT(*) AS stored,
+          SUM(CASE WHEN ${DELIVERABLE_SQL} THEN 1 ELSE 0 END) AS deliverable,
+          SUM(CASE WHEN translation_status = 'translation_failed' THEN 1 ELSE 0 END) AS translationFailed,
+          SUM(CASE WHEN relevance_error IS NOT NULL AND relevance_error <> '' THEN 1 ELSE 0 END) AS relevanceFailed
+         FROM records WHERE run_id = ?`,
+      ).bind(runId).first(),
+      c.env.DB.prepare(
+        `SELECT id, source, matched_target, translation_error, relevance_error FROM records
+         WHERE run_id = ? AND (translation_status = 'translation_failed' OR (relevance_error IS NOT NULL AND relevance_error <> ''))
+         ORDER BY collected_at DESC LIMIT 20`,
+      ).bind(runId).all(),
+      c.env.DB.prepare(
+        `SELECT source, status, COUNT(*) AS count, COALESCE(SUM(delay_seconds), 0) AS delay_sec
+         FROM rate_events
+         WHERE recorded_at >= ? AND recorded_at <= ?
+         GROUP BY source, status
+         ORDER BY count DESC`,
+      ).bind(run.started_at, rateEndIso).all<{ source: string; status: number; count: number; delay_sec: number }>(),
+    ]);
+    const retryErrors = await latestRetryErrorsByBatch(c.env.DB, batches.results.map((item) => item.id));
+    const rateBySource = new Map<string, RateLimitBucket[]>();
+    for (const row of rateRows.results) {
+      const list = rateBySource.get(row.source) ?? [];
+      list.push({ status: Number(row.status), count: Number(row.count), delaySec: Number(row.delay_sec ?? 0) });
+      rateBySource.set(row.source, list);
+    }
     return c.json({
-      run: (await attachRunProgress(c.env.DB, [run]))[0],
-      stallReason: runStallReason(run),
-      batches: batches.results.map(({ resume_json: _privateCheckpoint, ...batch }) => ({ ...batch, activity: batchActivity(batch, run.status), waitReason: batch.wait_reason ?? null, query: parseObject(batch.current_query_json) })),
-      records: stats, issues: issues.results,
+      run: enrichedRun,
+      stallReason: runStallReason(run, now),
+      batches: batches.results.map(({ resume_json, ...batch }) => {
+        const activity = batchActivity(batch, run.status, now);
+        const query = parseObject(batch.current_query_json);
+        const checkpoint = parseResumeSummary(resume_json);
+        const lastRetryError = retryErrors.get(batch.id) ?? null;
+        const rateLimits = rateBySource.get(batch.source) ?? [];
+        const effectiveQueriesDone = effectiveBatchQueriesDone({
+          status: batch.status,
+          queries_done: batch.queries_done,
+          queries_total: batch.queries_total,
+          resume_json,
+        });
+        return {
+          ...batch,
+          effective_queries_done: effectiveQueriesDone,
+          duration_sec: batchDurationSeconds(batch, now),
+          defer_wait_sec: Number(batch.defer_wait_sec ?? 0),
+          checkpoint,
+          rate_limits: rateLimits,
+          last_retry_error: lastRetryError,
+          diagnostic: buildBatchDiagnostic({
+            status: batch.status,
+            error: batch.error,
+            lastRetryError,
+            waitReason: batch.wait_reason ?? null,
+            stuckReason: activity.stuckReason,
+            deferCount: batch.defer_count,
+            checkpoint,
+            query,
+          }),
+          activity,
+          waitReason: batch.wait_reason ?? null,
+          query,
+        };
+      }),
+      records: stats,
+      issues: issues.results,
     });
   });
 

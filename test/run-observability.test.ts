@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { batchActivity, runStallReason } from "../src/monitoring/run-view";
+import {
+  batchActivity,
+  effectiveBatchQueriesDone,
+  parseResumeSummary,
+  runCollectionTiming,
+  runStallReason,
+} from "../src/monitoring/run-view";
 import { queryCount } from "../src/pipeline/query-plan";
 import { recordRunEvent } from "../src/pipeline/events";
 import { processBatch, startRun } from "../src/pipeline/run";
@@ -153,6 +159,116 @@ describe("任务执行记录", () => {
     const db = { prepare: h.db.prepare.bind(h.db), batch: async () => { throw new Error("diagnostic storage unavailable"); } } as unknown as D1Database;
     await expect(recordRunEvent(db, { runId: "any", type: "run started" })).resolves.toBeUndefined();
     expect(warn).toHaveBeenCalled();
+    h.sqlite.close();
+  });
+
+  it("真实进度修正搁置/待续任务不虚报 100%，真实采集耗时不受邮件重发拉长", () => {
+    expect(effectiveBatchQueriesDone({ status: "done", queries_done: 100, queries_total: 2000, resume_json: null })).toBe(2000);
+    expect(effectiveBatchQueriesDone({ status: "failed", queries_done: 1000, queries_total: 2000, resume_json: JSON.stringify({ source: "x", step: 1000 }) })).toBe(1000);
+    // Parked step case: queries_done hit 3324, but 1 parked step remains
+    expect(effectiveBatchQueriesDone({
+      status: "running",
+      queries_done: 3324,
+      queries_total: 3324,
+      resume_json: JSON.stringify({ source: "google_news", step: 1426, parkedSteps: [1426] }),
+    })).toBe(3323);
+    // Draining pendingPage after last parked step popped: still running, must not show 100%
+    expect(effectiveBatchQueriesDone({
+      status: "running",
+      queries_done: 3324,
+      queries_total: 3324,
+      resume_json: JSON.stringify({ source: "google_news", step: 1426, pendingPage: { records: [{ id: 1 }, { id: 2 }], next: { source: "google_news", step: 3324 } } }),
+    })).toBe(3323);
+    expect(parseResumeSummary(JSON.stringify({
+      source: "google_news",
+      step: 1426,
+      parkedSteps: [1426],
+      pendingPage: { records: [{ a: 1 }, { a: 2 }, { a: 3 }], next: { source: "google_news", step: 3324 } },
+    }))).toEqual({ step: 1426, parkedCount: 1, pendingItems: 3 });
+
+    // Email retried 3 days later pushed run.finished_at to +77h, but batches finished in 7h
+    const timing = runCollectionTiming(
+      { status: "incomplete", started_at: "2026-12-26T02:00:00Z", finished_at: "2026-12-29T07:00:00Z" },
+      [
+        { status: "done", created_at: "2026-12-26T02:00:00Z", finished_at: "2026-12-26T09:00:00Z" },
+        { status: "failed", created_at: "2026-12-26T02:00:00Z", finished_at: "2026-12-26T08:30:00Z" },
+      ],
+      new Date("2026-12-29T08:00:00Z"),
+    );
+    expect(timing).toEqual({
+      collectionEndedAt: "2026-12-26T09:00:00.000Z",
+      collectionDurationSec: 7 * 3600,
+    });
+  });
+
+  it("任务列表与详情返回真实采集耗时、限流统计、最近重试错误、问题摘要，并支持按来源筛选日志", async () => {
+    const h = harness();
+    const runId = "run-diag-1";
+    h.sqlite.prepare(
+      `INSERT INTO runs (
+        id, slot_key, trigger, status, window_start, window_end, started_at, deadline_at, finished_at,
+        email_status, email_error, relevance_failed
+      ) VALUES (?, 'slot-diag', 'schedule', 'incomplete',
+        '2026-12-27T02:00:00.000Z', '2026-12-28T02:00:00.000Z',
+        '2026-12-28T02:00:00.000Z', '2026-12-28T03:00:00.000Z', '2026-12-29T07:00:00.000Z',
+        'failed', 'Text length must not exceed 32767 characters', 2)`,
+    ).run(runId);
+    h.sqlite.prepare(
+      `INSERT INTO batches (
+        id, run_id, country_id, source, batch_index, target_ids, status, created_at, finished_at,
+        error, defer_count, defer_wait_sec, queries_done, queries_total, resume_json, current_query_json
+      ) VALUES
+        ('b-x', ?, '', 'x', 0, '[]', 'failed', '2026-12-28T02:00:00.000Z', '2026-12-28T05:00:00.000Z',
+         '超过重试次数', 33, 600, 617, 1662, '{"source":"x","step":617}', '{"step":617,"terms":["Aral Sea"]}'),
+        ('b-gn', ?, '', 'google_news', 1, '[]', 'done', '2026-12-28T02:00:00.000Z', '2026-12-28T09:00:00.000Z',
+         NULL, 120, 3600, 3324, 3324, NULL, NULL)`,
+    ).run(runId, runId);
+    h.sqlite.prepare(
+      `INSERT INTO run_events (run_id, batch_id, source, type, details_json, created_at) VALUES
+        (?, 'b-x', 'x', 'batch retry', '{"error":"TwexAPI HTTP 403"}', '2026-12-28T04:55:00.000Z'),
+        (?, 'b-gn', 'google_news', 'batch done', '{}', '2026-12-28T09:00:00.000Z'),
+        (?, NULL, NULL, 'run finalized', '{"reason":"complete"}', '2026-12-28T09:00:05.000Z')`,
+    ).run(runId, runId, runId);
+    h.sqlite.prepare(
+      `INSERT INTO rate_events (id, source, status, delay_seconds, recorded_at) VALUES
+        ('re-1', 'x', 503, 20, '2026-12-28T03:00:00.000Z'),
+        ('re-2', 'x', 503, 40, '2026-12-28T03:05:00.000Z'),
+        ('re-3', 'google_news', 429, 90, '2026-12-28T06:00:00.000Z')`,
+    ).run();
+    h.sqlite.prepare(
+      `INSERT INTO email_log (id, run_id, kind, recipients, subject, status, error, attachment_mode, created_at) VALUES
+        ('em-1', ?, 'daily', '', 'SkyEyes', 'failed', 'Text length must not exceed 32767 characters', 'none', '2026-12-28T09:00:10.000Z'),
+        ('em-2', ?, 'daily', '', 'SkyEyes', 'failed', 'Text length must not exceed 32767 characters', 'none', '2026-12-28T10:00:10.000Z')`,
+    ).run(runId, runId);
+
+    const listResp = await (await h.app.request("/api/runs?page=1&status=all", {}, h.env, h.ctx)).json() as any;
+    const listed = listResp.runs[0];
+    expect(listed.collection_duration_sec).toBe(7 * 3600);
+    expect(listed.email_failed_count).toBe(2);
+    expect(listed.progress.queriesDone).toBe(617 + 3324);
+    expect(listed.progress.queriesTotal).toBe(1662 + 3324);
+    expect(listed.issue_summary).toContain("TwexAPI HTTP 403");
+    expect(listed.issue_summary).toContain("邮件失败");
+    expect(listed.issue_summary).toContain("×2");
+
+    const detailResp = await (await h.app.request(`/api/runs/${runId}`, {}, h.env, h.ctx)).json() as any;
+    const xBatch = detailResp.batches.find((item: any) => item.source === "x");
+    const gnBatch = detailResp.batches.find((item: any) => item.source === "google_news");
+    expect(xBatch.effective_queries_done).toBe(617);
+    expect(xBatch.duration_sec).toBe(3 * 3600);
+    expect(xBatch.last_retry_error).toBe("TwexAPI HTTP 403");
+    expect(xBatch.rate_limits).toEqual([{ status: 503, count: 2, delaySec: 60 }]);
+    expect(xBatch.diagnostic).toContain("TwexAPI HTTP 403");
+    expect(xBatch.diagnostic).toContain('step 617 "Aral Sea"');
+    expect(gnBatch.duration_sec).toBe(7 * 3600);
+    expect(gnBatch.defer_wait_sec).toBe(3600);
+    expect(gnBatch.rate_limits).toEqual([{ status: 429, count: 1, delaySec: 90 }]);
+
+    const xEvents = await (await h.app.request(`/api/runs/${runId}/events?source=x`, {}, h.env, h.ctx)).json() as any;
+    expect(xEvents.events.map((e: any) => e.type)).toEqual(["batch retry"]);
+    const runEvents = await (await h.app.request(`/api/runs/${runId}/events?source=run`, {}, h.env, h.ctx)).json() as any;
+    expect(runEvents.events.map((e: any) => e.type)).toEqual(["run finalized"]);
+    expect((await h.app.request(`/api/runs/${runId}/events?source=bad`, {}, h.env, h.ctx)).status).toBe(400);
     h.sqlite.close();
   });
 });
