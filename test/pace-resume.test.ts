@@ -751,7 +751,7 @@ describe("子请求预算", () => {
     expect(memory.records.length).toBeGreaterThan(0);
   });
 
-  it.each(["google_news", "x"] as const)("%s 翻译超出预算后续跑，X 直接处理已付费页面剩余条目", async (source) => {
+  it.each(["google_news", "x"] as const)("%s 翻译超出预算后续跑，直接处理剩余页面条目不重抓", async (source) => {
     let clock = Date.parse("2026-10-14T03:00:00.000Z");
     Date.now = () => clock;
     let rss = 0;
@@ -827,7 +827,7 @@ describe("子请求预算", () => {
     expect(second).toBe("ack");
     expect(memory.retries).toHaveLength(0);
     expect(memory.batch.status).toBe("done");
-    expect(rss).toBe(source === "x" ? 1 : 2);
+    expect(rss).toBe(1);
     expect(deepseek).toBe(4);
     expect(memory.records).toHaveLength(4);
     expect(memory.batch.attempts).toBe(1);

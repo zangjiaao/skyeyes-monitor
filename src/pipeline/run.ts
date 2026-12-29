@@ -15,7 +15,7 @@ import {
   type ExistingIdentity,
   type FilterRules,
 } from "../domain/gate";
-import type { BatchResume, CollectedRecord, MatchMode, QueryTarget, SearchDiagnostic, SourceId, TargetKind } from "../domain/types";
+import type { BatchResume, CollectedRecord, MatchMode, PageCheckpoint, QueryTarget, SearchDiagnostic, SourceId, TargetKind } from "../domain/types";
 import { SOURCE_IDS } from "../domain/types";
 import { buildDigest, type DigestCountry } from "../email/compose";
 import { emailBuckets, scopeLabel, type EmailGroup } from "../email/delivery";
@@ -1036,6 +1036,14 @@ function parseResume(raw: string | null | undefined, source: SourceId): BatchRes
     const parkedSteps = Array.isArray(value.parkedSteps)
       ? [...new Set(value.parkedSteps.filter((step) => Number.isInteger(step) && step >= 0 && step !== value.step))]
       : [];
+    const pendingPage = source !== "x"
+      && value.pendingPage
+      && Array.isArray(value.pendingPage.records)
+      && value.pendingPage.records.length > 0
+      && value.pendingPage.next
+      && value.pendingPage.next.source === source
+      ? value.pendingPage
+      : undefined;
     return {
       source,
       step: value.step,
@@ -1048,6 +1056,7 @@ function parseResume(raw: string | null | undefined, source: SourceId): BatchRes
         splitUntil: value.splitUntil,
         pendingX: value.pendingX,
       } : {}),
+      ...(pendingPage ? { pendingPage } : {}),
       ...(rateAttempts ? { rateAttempts } : {}),
       ...(parkedSteps.length > 0 ? { parkedSteps } : {}),
       ...(value.rateHold === true ? { rateHold: true } : {}),
@@ -1232,6 +1241,96 @@ export async function processBatch(env: Env, runId: string, batchId: string): Pr
       log(type, { runId, batchId, source: batch.source, ...details });
       await recordRunEvent(env.DB, { runId, batchId, source: batch.source, type, details });
     };
+    const persistPage = async (page: PageCheckpoint) => {
+      const stored = await storeCollected(env, {
+        run, runId, batchId, leaseToken, country, countryFor, targets, settings, records: page.records,
+        budget, reservation, yieldNow,
+      });
+      if (!stored) throw new BatchLostError();
+      const providerFiltered = Math.max(0, page.filtered - seenProviderFiltered);
+      seenProviderFiltered = page.filtered;
+      const callDelta = Math.max(0, page.calls - seenCalls);
+      seenCalls = page.calls;
+      let nextResume = page.resume;
+      if (stored.deferred) {
+        nextResume = page.repeatResume ?? page.resume;
+        if (page.repeatResume && stored.unprocessed > 0) {
+          const records = dedupeRecords(page.records).slice(-stored.unprocessed);
+          if (batch.source === "x") {
+            // Only keep the unprocessed tail of an already paid page. No raw response or credentials.
+            nextResume = { ...page.repeatResume, pendingX: { records, next: page.resume, complete: page.complete } };
+          } else {
+            // Keep the unprocessed tail so drop_low_relevance + budget deferrals never livelock re-scoring the same page.
+            nextResume = { ...page.repeatResume, pendingPage: { records, next: page.resume, diagnostic: page.diagnostic } };
+          }
+        }
+      }
+      const pendingCount = nextResume.pendingX?.records.length ?? nextResume.pendingPage?.records.length ?? 0;
+      const processedFound = page.records.length - pendingCount;
+      const saved = await env.DB.prepare(
+        `UPDATE batches
+         SET resume_json = ?, calls = calls + ?,
+             items_found = items_found + ?,
+             items_fetched = items_fetched + ?,
+             items_deduped = items_deduped + ?,
+             items_filtered = items_filtered + ?,
+             items_added = items_added + ?
+         WHERE id = ? AND lease_token = ? AND status = 'running'`,
+      ).bind(
+        JSON.stringify(nextResume),
+        callDelta,
+        processedFound,
+        processedFound,
+        stored.deduped,
+        stored.filtered + providerFiltered,
+        stored.added,
+        batchId,
+        leaseToken,
+      ).run();
+      if ((saved.meta.changes ?? 0) === 0) throw new BatchLostError();
+      if (callDelta > 0) {
+        await env.DB.prepare(
+          "INSERT INTO api_usage (id, run_id, source, calls, items, recorded_at) VALUES (?, ?, ?, ?, ?, ?)",
+        ).bind(crypto.randomUUID(), runId, batch.source, callDelta, page.records.length, new Date().toISOString()).run();
+      }
+      if (stored.added > 0 || stored.relevanceFailures > 0) {
+        await env.DB.prepare(
+          `UPDATE runs SET records_added = records_added + ?, relevance_failed = relevance_failed + ?
+           WHERE id = ? AND status NOT IN ('cancelled')`,
+        ).bind(stored.added, stored.relevanceFailures, runId).run();
+      }
+      const pageDetails = {
+        ...diagnosticOwner(page.diagnostic?.targetId), ...page.diagnostic,
+        matchedItems: page.records.length, inserted: stored.inserted,
+        added: stored.added, storeOnly: stored.storeOnly, deduped: stored.deduped,
+        filtered: stored.filtered, providerFiltered, reasons: stored.reasons,
+        unprocessed: stored.unprocessed, deferred: stored.deferred, deferReason: stored.deferReason,
+        nextStep: nextResume.step, nextPage: nextResume.page,
+      };
+      log("source page stored", { runId, batchId, source: batch.source, ...pageDetails });
+      await recordRunEvent(env.DB, { runId, batchId, source: batch.source, type: "source page stored", details: pageDetails });
+      checkpointAdded += stored.added;
+      checkpointFiltered += stored.filtered + providerFiltered;
+      checkpointDeduped += stored.deduped;
+      checkpointFound += processedFound;
+      if (stored.deferred) {
+        throw stored.deferReason === "wall" ? new DeferredBatchError(1, "本次执行时间接近上限，保存进度后续跑") : new SubrequestBudgetError();
+      }
+    };
+    let resume = parseResume(batch.resume_json, batch.source);
+    if (batch.source !== "x" && resume?.pendingPage && resume.pendingPage.records.length > 0) {
+      const pending = resume.pendingPage;
+      const { pendingPage: _discard, ...repeatBase } = resume;
+      await persistPage({
+        diagnostic: pending.diagnostic,
+        records: pending.records,
+        resume: pending.next,
+        repeatResume: repeatBase,
+        calls: 0,
+        filtered: 0,
+      });
+      resume = pending.next;
+    }
     const result = await provider.search({
       onDiagnostic,
       targets: targets.map(toQueryTarget),
@@ -1248,8 +1347,8 @@ export async function processBatch(env: Env, runId: string, batchId: string): Pr
       excludeRetweets: settings.excludeRetweets,
       googleNewsEditions: settings.googleNewsEditions,
       sleepImpl: (ms) => pacing.sleep(ms),
-      rateAttempt: parseResume(batch.resume_json, batch.source)?.rateAttempts ?? 0,
-      resume: parseResume(batch.resume_json, batch.source),
+      rateAttempt: resume?.rateAttempts ?? 0,
+      resume,
       beforeRequest: async (context) => {
         const remaining = COORDINATOR_WALL_MS - (pacing.now() - startedMs);
         if (remaining < COORDINATOR_WALL_RESERVE_MS) throw new DeferredBatchError(1, "本次执行时间接近上限，保存进度后续跑");
@@ -1262,75 +1361,7 @@ export async function processBatch(env: Env, runId: string, batchId: string): Pr
       onRateLimit: async (info) => {
         await recordRateEvent(env.DB, { source: batch.source, ...info });
       },
-      onPage: async (page) => {
-        const stored = await storeCollected(env, {
-          run, runId, batchId, leaseToken, country, countryFor, targets, settings, records: page.records,
-          budget, reservation, yieldNow,
-        });
-        if (!stored) throw new BatchLostError();
-        const providerFiltered = Math.max(0, page.filtered - seenProviderFiltered);
-        seenProviderFiltered = page.filtered;
-        const callDelta = Math.max(0, page.calls - seenCalls);
-        seenCalls = page.calls;
-        let nextResume = page.resume;
-        if (stored.deferred) {
-          nextResume = page.repeatResume ?? page.resume;
-          if (batch.source === "x" && page.repeatResume && stored.unprocessed > 0) {
-            // Only keep the unprocessed tail of an already paid page. No raw response or credentials.
-            const records = dedupeRecords(page.records).slice(-stored.unprocessed);
-            nextResume = { ...page.repeatResume, pendingX: { records, next: page.resume, complete: page.complete } };
-          }
-        }
-        const saved = await env.DB.prepare(
-          `UPDATE batches
-           SET resume_json = ?, calls = calls + ?,
-               items_found = items_found + ?,
-               items_fetched = items_fetched + ?,
-               items_deduped = items_deduped + ?,
-               items_filtered = items_filtered + ?,
-               items_added = items_added + ?
-           WHERE id = ? AND lease_token = ? AND status = 'running'`,
-        ).bind(
-          JSON.stringify(nextResume),
-          callDelta,
-          page.records.length - (nextResume.pendingX?.records.length ?? 0),
-          page.records.length - (nextResume.pendingX?.records.length ?? 0),
-          stored.deduped,
-          stored.filtered + providerFiltered,
-          stored.added,
-          batchId,
-          leaseToken,
-        ).run();
-        if ((saved.meta.changes ?? 0) === 0) throw new BatchLostError();
-        if (callDelta > 0) {
-          await env.DB.prepare(
-            "INSERT INTO api_usage (id, run_id, source, calls, items, recorded_at) VALUES (?, ?, ?, ?, ?, ?)",
-          ).bind(crypto.randomUUID(), runId, batch.source, callDelta, page.records.length, new Date().toISOString()).run();
-        }
-        if (stored.added > 0 || stored.relevanceFailures > 0) {
-          await env.DB.prepare(
-            `UPDATE runs SET records_added = records_added + ?, relevance_failed = relevance_failed + ?
-             WHERE id = ? AND status NOT IN ('cancelled')`,
-          ).bind(stored.added, stored.relevanceFailures, runId).run();
-        }
-        const pageDetails = {
-          ...diagnosticOwner(page.diagnostic?.targetId), ...page.diagnostic,
-          matchedItems: page.records.length, inserted: stored.inserted,
-          added: stored.added, storeOnly: stored.storeOnly, deduped: stored.deduped,
-          filtered: stored.filtered, providerFiltered, reasons: stored.reasons,
-          unprocessed: stored.unprocessed, deferred: stored.deferred, deferReason: stored.deferReason,
-          nextStep: nextResume.step, nextPage: nextResume.page,
-        };
-        log("source page stored", { runId, batchId, source: batch.source, ...pageDetails });
-        await recordRunEvent(env.DB, { runId, batchId, source: batch.source, type: "source page stored", details: pageDetails });
-        checkpointAdded += stored.added;
-        checkpointFiltered += stored.filtered + providerFiltered;
-        checkpointDeduped += stored.deduped;
-        checkpointFound += page.records.length;
-        if (stored.deferred) {
-          throw stored.deferReason === "wall" ? new DeferredBatchError(1, "本次执行时间接近上限，保存进度后续跑") : new SubrequestBudgetError();
-        }
-      },
+      onPage: persistPage,
     });
     const unique = dedupeRecords(result.records);
     const fetched = result.records.length;

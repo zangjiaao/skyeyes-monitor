@@ -69,6 +69,8 @@ export interface BatchResume {
   emptyPage?: boolean;
   splitUntil?: number;
   pendingX?: { records: CollectedRecord[]; next: BatchResume; complete?: boolean };
+  /** 非 X 来源在页内因预算或耗时暂停时，保存未处理尾部，避免下次重抓重打分。 */
+  pendingPage?: { records: CollectedRecord[]; next: BatchResume; diagnostic?: SearchDiagnosticContext };
   /** 同一条连续失败后先搁置，等其余检索结束再试一次。 */
   parkedSteps?: number[];
   /** 下一条也失败过，整个来源在限流，不要再跳过别的检索。 */

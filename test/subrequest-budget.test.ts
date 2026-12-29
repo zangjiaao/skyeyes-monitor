@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { callDeepseek } from "../src/ai/interpret";
 import { parseSettings, validateSettingsPatch } from "../src/config/settings";
 import { scoreRelevance } from "../src/domain/relevance";
 import type { QueryTarget } from "../src/domain/types";
+import { processBatch } from "../src/pipeline/run";
 import {
   beginSourceFetch,
   interpretReservation,
@@ -13,6 +14,7 @@ import {
 import { gdeltProvider } from "../src/sources/gdelt";
 import { googleNewsProvider } from "../src/sources/google-news";
 import { xProvider } from "../src/sources/x";
+import { asD1, openDatabase } from "./helpers/d1";
 
 const target: QueryTarget = {
   id: "t1",
@@ -154,5 +156,117 @@ describe("子请求预算", () => {
       fetchImpl: x.fetchImpl,
     })).rejects.toBeInstanceOf(SubrequestBudgetError);
     expect(x.fetches).toBe(1);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("Google News 开启 drop_low_relevance 且单页超出子请求预算时，按未处理尾部续跑而不会死循环重复打分", async () => {
+    const sqlite = openDatabase();
+    const now = "2026-10-14T02:00:00.000Z";
+    for (const [key, value] of [
+      ["ai_enabled", "1"],
+      ["ai_provider", "deepseek"],
+      ["translation_enabled", "0"],
+      ["relevance_enabled", "1"],
+      ["drop_low_relevance", "1"],
+      ["subrequest_budget", "8"],
+      ["google_news_editions", "en-US"],
+      ["google_news_min_interval_sec", "0"],
+    ]) {
+      sqlite.prepare(
+        "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+      ).run(key, value);
+    }
+    sqlite.prepare(
+      "INSERT INTO countries (id, name, code, enabled, delivery, created_at) VALUES ('c1', '测试分组', 'c1', 1, 'email', ?)",
+    ).run(now);
+    sqlite.prepare(
+      `INSERT INTO targets (id, country_id, kind, name, query, terms, match_mode, enabled, created_at)
+       VALUES ('t1', 'c1', 'keyword', '测试目标', 'cyberattack', 'cyberattack', 'phrase', 1, ?)`,
+    ).run(now);
+    sqlite.prepare(
+      `INSERT INTO runs (id, slot_key, trigger, status, window_start, window_end, started_at, deadline_at)
+       VALUES ('run-gn', 'slot-gn', 'schedule', 'running', '2026-10-13T02:00:00.000Z', '2026-10-14T02:00:00.000Z', ?, '2026-10-14T05:00:00.000Z')`,
+    ).run(now);
+    sqlite.prepare(
+      `INSERT INTO batches (id, run_id, country_id, source, batch_index, target_ids, status, created_at)
+       VALUES ('batch-gn', 'run-gn', '', 'google_news', 0, '["t1"]', 'queued', ?)`,
+    ).run(now);
+
+    const rssItemsXml = Array.from({ length: 8 }, (_, idx) => `
+      <item>
+        <title>cyberattack bulletin number ${idx} covering regional infrastructure</title>
+        <link>https://news.example/article-${idx}</link>
+        <pubDate>Tue, 13 Oct 2026 12:0${idx}:00 GMT</pubDate>
+        <description>cyberattack bulletin number ${idx} covering regional infrastructure</description>
+      </item>
+    `).join("\n");
+    const rssXml = `<?xml version="1.0"?><rss><channel>${rssItemsXml}</channel></rss>`;
+
+    let rssFetches = 0;
+    const scoredTexts: string[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith("https://news.google.com/rss/search")) {
+        rssFetches += 1;
+        return new Response(rssXml, { status: 200, headers: { "content-type": "application/xml" } });
+      }
+      if (url.includes("deepseek")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { messages?: Array<{ content?: string }> };
+        const prompt = body.messages?.map((m) => m.content ?? "").join("\n") ?? "";
+        const match = prompt.match(/bulletin number (\d+)/);
+        const idx = match ? Number(match[1]) : -1;
+        scoredTexts.push(`item-${idx}`);
+        const relevant = idx === 7;
+        return Response.json({
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                relevant,
+                score: relevant ? 90 : 10,
+                translation: `译文 ${idx}`,
+                summary: relevant ? "重要事件" : "不相关",
+                reason: relevant ? "命中" : "无关",
+                event_type: "security",
+                mentions: "",
+              }),
+            },
+          }],
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const env = {
+      ENVIRONMENT: "development",
+      EXCEL_FILENAME: "skyeyes.xlsx",
+      DEEPSEEK_API_KEY: "ds-test-key",
+      DB: asD1(sqlite),
+      COLLECT_QUEUE: { async send() {}, async sendBatch() {} },
+    } as unknown as Env;
+
+    let invocations = 0;
+    while (invocations < 12) {
+      const row = sqlite.prepare("SELECT status FROM batches WHERE id = 'batch-gn'").get() as { status: string };
+      if (row.status === "done" || row.status === "failed") break;
+      invocations += 1;
+      await processBatch(env, "run-gn", "batch-gn");
+    }
+
+    const finalBatch = sqlite.prepare("SELECT status, items_fetched, items_added, defer_count FROM batches WHERE id = 'batch-gn'").get() as {
+      status: string;
+      items_fetched: number;
+      items_added: number;
+      defer_count: number;
+    };
+    expect(finalBatch.status).toBe("done");
+    expect(finalBatch.items_fetched).toBe(8);
+    expect(finalBatch.items_added).toBe(1);
+    expect(rssFetches).toBe(1);
+    expect(scoredTexts).toHaveLength(8);
+    expect(new Set(scoredTexts).size).toBe(8);
+    sqlite.close();
   });
 });
