@@ -6,7 +6,6 @@ import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
 import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
 import { Divider } from "@astryxdesign/core/Divider";
 import { Grid } from "@astryxdesign/core/Grid";
-import { Icon } from "@astryxdesign/core/Icon";
 import { HStack, VStack } from "@astryxdesign/core/Layout";
 import { ProgressBar } from "@astryxdesign/core/ProgressBar";
 import { Selector } from "@astryxdesign/core/Selector";
@@ -233,6 +232,14 @@ function eventSummary(event: Event): string {
     if (d.reason === "deadline") return "采集长时间没有进展，按已有结果结束";
     return "采集完成，汇总结束";
   }
+  if (event.type === "source query request") {
+    const parts = [
+      typeof d.step === "number" ? `step ${d.step}` : "",
+      typeof d.page === "number" && d.page > 0 ? `第 ${d.page + 1} 页` : "",
+      d.edition ?? "",
+    ].filter(Boolean);
+    return parts.length > 0 ? parts.join(" · ") : "发起请求";
+  }
   if (event.type === "source query response") return `HTTP ${d.status ?? "—"}`;
   if (event.type === "source query result") return `上游返回 ${d.rawItems ?? 0} → 命中 ${d.matchedItems ?? 0}${d.truncated ? " · 未满页" : ""}`;
   if (event.type === "source query cached") return `复用同一查询 · 命中 ${d.matchedItems ?? 0}`;
@@ -242,7 +249,7 @@ function eventSummary(event: Event): string {
     return `入库 ${d.inserted ?? 0} · 可投递 ${d.added ?? 0}${d.storeOnly ? ` · 仅留档 ${d.storeOnly}` : ""}${reasons ? `；${reasons}` : ""}${d.deferred ? `；剩余 ${d.unprocessed ?? 0} 条待续` : ""}`;
   }
   if (event.type === "batch deferred" || event.type === "source query wait") return `${d.reason ?? "等待续跑"}；${d.delaySeconds ?? 0} 秒后唤醒`;
-  return d.error ?? d.query ?? d.reason ?? "—";
+  return d.error ?? d.reason ?? "—";
 }
 
 function runState(run: Run) {
@@ -323,9 +330,15 @@ function progressVariant(status: string, hasError: boolean): "success" | "error"
   return "accent";
 }
 
-function rateSummary(limits: RateLimitBucket[]): string {
-  if (!limits || limits.length === 0) return "";
-  return limits.map((item) => `${item.status} ×${item.count} (${formatDurationSec(item.delaySec)})`).join(" · ");
+function compactWaitLine(batch: Batch): string | null {
+  const details: string[] = [];
+  for (const bucket of batch.rate_limits ?? []) {
+    details.push(`${bucket.status} ×${bucket.count}`);
+  }
+  if (batch.defer_count > 0) details.push(`延后 ${batch.defer_count} 次`);
+  if (details.length === 0 && batch.defer_wait_sec <= 0) return null;
+  const waitText = batch.defer_wait_sec > 0 ? `等待 ${formatDurationSec(batch.defer_wait_sec)}` : "等待";
+  return details.length > 0 ? `${waitText}（${details.join(" · ")}）` : waitText;
 }
 
 export function StatusPage() {
@@ -474,7 +487,7 @@ export function StatusPage() {
 
   const run = detail?.run ?? null;
   const batches = detail?.batches ?? [];
-  const problemBatches = batches.filter((item) => item.status === "failed" || item.status === "cancelled" || Boolean(item.activity.stuckReason));
+  const hasBatchFailure = batches.some((item) => item.status === "failed" || Boolean(item.activity.stuckReason));
   const aiIssues = (detail?.records.translationFailed ?? 0) + (detail?.records.relevanceFailed ?? 0);
   const canRecover = Boolean(
     run && ["running", "partial", "failed"].includes(run.status) && batches.some((batch) =>
@@ -482,15 +495,27 @@ export function StatusPage() {
       || (batch.status === "queued" && !batch.next_wake_at)
       || (batch.status === "failed" && batch.error?.startsWith("未入队"))),
   );
-  const rateSummaryRows = batches.flatMap((batch) =>
-    (batch.rate_limits ?? []).map((bucket) => ({
-      id: `${batch.id}-${bucket.status}`,
-      source: SOURCE[batch.source] ?? batch.source,
-      status: `HTTP ${bucket.status}`,
-      count: bucket.count,
-      delay: formatDurationSec(bucket.delaySec),
-    })),
-  );
+
+  const metaRows = run && detail ? (() => {
+    const collectionDur = run.collection_duration_sec != null
+      ? formatDurationSec(run.collection_duration_sec)
+      : durationBetween(run.started_at, run.finished_at);
+    const totalDur = durationBetween(run.started_at, run.finished_at);
+    const rows = [
+      { key: "任务 ID", value: run.id },
+      { key: "范围与触发", value: `${scopeLabel(run)} · ${run.trigger === "manual" ? "手动" : "定时"}` },
+      { key: "采集窗口", value: `${time(run.window_start)} — ${time(run.window_end)}` },
+      { key: "起止与用时", value: `${activityTime(run.started_at)} → ${activityTime(run.collection_ended_at ?? run.finished_at)}（${collectionDur}）` },
+    ];
+    if (run.finished_at && run.collection_ended_at && run.finished_at !== run.collection_ended_at && totalDur !== collectionDur) {
+      rows.push({ key: "收尾结束（含重发）", value: `${activityTime(run.finished_at)}（总跨度 ${totalDur}）` });
+    }
+    rows.push(
+      { key: "数据漏斗", value: `返回 ${run.progress.received.toLocaleString()} → 命中 ${run.progress.fetched.toLocaleString()} → 入库 ${(detail.records.stored ?? 0).toLocaleString()} → 可投递 ${(detail.records.deliverable ?? 0).toLocaleString()}（去重 ${run.progress.deduped.toLocaleString()} · 过滤 ${run.progress.filtered.toLocaleString()}）` },
+      { key: "说明", value: run.notes || "—" },
+    );
+    return rows;
+  })() : [];
 
   return (
     <VStack gap={5}>
@@ -511,10 +536,7 @@ export function StatusPage() {
 
           <VStack gap={3}>
             <HStack justify="between" align="center" gap={3} wrap="wrap">
-              <HStack gap={2} align="center">
-                <Heading level={2}>任务列表</Heading>
-                {history ? <Text type="supporting" color="secondary">{`共 ${history.total} 个任务`}</Text> : null}
-              </HStack>
+              <Heading level={2}>任务列表</Heading>
               <Selector
                 label="任务状态"
                 isLabelHidden
@@ -555,32 +577,29 @@ export function StatusPage() {
                   width: proportional(2, { minWidth: 200 }),
                   key: "progress",
                   header: "真实进度",
-                  renderCell: (row) => (
-                    <ProgressBar
-                      label="检索进度"
-                      isLabelHidden
-                      value={row.progress.queriesDone}
-                      max={Math.max(1, row.progress.queriesTotal)}
-                      hasValueLabel
-                      isIndeterminate={isActive(row.status) && row.progress.queriesTotal === 0}
-                      formatValueLabel={() => formatProgress(row.progress.queriesDone, row.progress.queriesTotal)}
-                      variant={progressVariant(row.status, row.progress.failed > 0)}
-                    />
-                  ),
-                },
-                {
-                  width: pixel(84),
-                  key: "records_added",
-                  header: "新增",
                   renderCell: (row) => {
-                    const warn = row.relevance_failed > 0 || row.translation_failed > 0;
+                    if (row.progress.queriesTotal <= 0 && !isActive(row.status)) {
+                      return <Text type="supporting" color="secondary">—</Text>;
+                    }
                     return (
-                      <HStack gap={1} align="center">
-                        <Text type="body">{row.records_added.toLocaleString()}</Text>
-                        {warn ? <Icon icon="warning" color="warning" size="sm" label="AI 处理异常" /> : null}
-                      </HStack>
+                      <ProgressBar
+                        label="检索进度"
+                        isLabelHidden
+                        value={row.progress.queriesDone}
+                        max={Math.max(1, row.progress.queriesTotal)}
+                        hasValueLabel
+                        isIndeterminate={isActive(row.status) && row.progress.queriesTotal === 0}
+                        formatValueLabel={() => formatProgress(row.progress.queriesDone, row.progress.queriesTotal)}
+                        variant={progressVariant(row.status, row.progress.failed > 0)}
+                      />
                     );
                   },
+                },
+                {
+                  width: pixel(78),
+                  key: "records_added",
+                  header: "新增",
+                  renderCell: (row) => row.records_added.toLocaleString(),
                 },
                 {
                   width: pixel(112),
@@ -601,7 +620,7 @@ export function StatusPage() {
                   ),
                 },
                 {
-                  width: pixel(76),
+                  width: pixel(96),
                   key: "actions",
                   header: "操作",
                   renderCell: (row) => <Button label="详情" variant="ghost" size="sm" onClick={() => openRun(row.id)} />,
@@ -610,7 +629,7 @@ export function StatusPage() {
             />
 
             <HStack justify="between" align="center" gap={2}>
-              <Text type="supporting" color="secondary">{`${history?.total ?? 0} 个任务`}</Text>
+              <Text type="supporting" color="secondary">{`共 ${history?.total ?? 0} 个任务`}</Text>
               <HStack gap={2} align="center">
                 <Button label="上一页" variant="ghost" size="sm" isDisabled={historyPage <= 1} onClick={() => setHistoryPage((page) => page - 1)} />
                 <Text type="supporting">{`${historyPage} / ${historyPages}`}</Text>
@@ -653,69 +672,44 @@ export function StatusPage() {
             <Text type="body" color="secondary">加载中…</Text>
           ) : (
             <VStack gap={5}>
-              <Grid columns={4} gap={4}>
+              <Grid columns={3} gap={4}>
                 <VStack gap={1}>
                   <Text type="supporting" color="secondary">采集状态</Text>
                   {runState(run)}
                   <Text type="supporting" color="secondary">
-                    {`采集用时 ${run.collection_duration_sec != null ? formatDurationSec(run.collection_duration_sec) : durationBetween(run.started_at, run.finished_at)}`}
+                    {`用时 ${run.collection_duration_sec != null ? formatDurationSec(run.collection_duration_sec) : durationBetween(run.started_at, run.finished_at)} · 来源完成 ${run.progress.done}/${run.batches_total}`}
                   </Text>
-                </VStack>
-                <VStack gap={1}>
-                  <Text type="supporting" color="secondary">真实进度</Text>
-                  <Text type="large" weight="semibold">{formatProgress(run.progress.queriesDone, run.progress.queriesTotal)}</Text>
-                  <Text type="supporting" color="secondary">{`来源完成 ${run.progress.done} / ${run.batches_total}`}</Text>
                 </VStack>
                 <VStack gap={1}>
                   <Text type="supporting" color="secondary">可投递新增</Text>
                   <Text type="large" weight="semibold">{`${(detail.records.deliverable ?? run.records_added).toLocaleString()} 条`}</Text>
-                  <Text type="supporting" color="secondary">{aiIssues > 0 ? `AI 异常 ${aiIssues} 条` : "AI 处理正常"}</Text>
+                  <Text type="supporting" color="secondary">
+                    {aiIssues > 0 ? `AI 异常 ${aiIssues} 条` : "AI 处理正常"}
+                  </Text>
                 </VStack>
                 <VStack gap={1}>
                   <Text type="supporting" color="secondary">日报邮件</Text>
                   {emailState(run)}
-                  <Text type="supporting" color="secondary">
-                    {run.email_failed_count > 0 ? `累计失败 ${run.email_failed_count} 次` : run.email_status === "sent" ? "已投递" : "—"}
-                  </Text>
+                  {run.email_failed_count > 0 ? (
+                    <Text type="supporting" color="secondary">{`累计失败 ${run.email_failed_count} 次`}</Text>
+                  ) : null}
                 </VStack>
               </Grid>
 
-              <ProgressBar
-                label="整体真实进度"
-                value={run.progress.queriesDone}
-                max={Math.max(1, run.progress.queriesTotal)}
-                hasValueLabel
-                isIndeterminate={isActive(run.status) && run.progress.queriesTotal === 0}
-                formatValueLabel={() => formatProgress(run.progress.queriesDone, run.progress.queriesTotal)}
-                variant={progressVariant(run.status, problemBatches.length > 0)}
-              />
-
-              {run.email_error || detail.stallReason || problemBatches.length > 0 || aiIssues > 0 ? (
-                <VStack gap={2}>
-                  {run.email_error ? <Banner status="error" title="邮件发送失败" description={run.email_error} /> : null}
-                  {detail.stallReason ? <Banner status="warning" title="任务超时" description={detail.stallReason} /> : null}
-                  {problemBatches.map((batch) => (
-                    <HStack key={batch.id} gap={2} align="center" wrap="wrap">
-                      <Icon icon="warning" color={batch.status === "failed" || batch.activity.stuckReason ? "error" : "warning"} size="sm" />
-                      <Text type="body">
-                        {`[${SOURCE[batch.source] ?? batch.source}] ${batch.diagnostic ?? batch.error ?? batch.activity.stuckReason ?? batchLabel(batch)}`}
-                      </Text>
-                    </HStack>
-                  ))}
-                  {aiIssues > 0 ? (
-                    <HStack gap={2} align="center" wrap="wrap">
-                      <Icon icon="warning" color="warning" size="sm" />
-                      <Text type="body">
-                        {`[AI] ${[
-                          detail.records.translationFailed ? `翻译失败 ${detail.records.translationFailed} 条` : "",
-                          detail.records.relevanceFailed ? `评分失败 ${detail.records.relevanceFailed} 条` : "",
-                        ].filter(Boolean).join(" · ")}`}
-                      </Text>
-                      <Button label="查看明细" variant="ghost" size="sm" onClick={() => setDetailTab("issues")} />
-                    </HStack>
-                  ) : null}
-                </VStack>
+              {run.progress.queriesTotal > 0 || isActive(run.status) ? (
+                <ProgressBar
+                  label="真实进度"
+                  value={run.progress.queriesDone}
+                  max={Math.max(1, run.progress.queriesTotal)}
+                  hasValueLabel
+                  isIndeterminate={isActive(run.status) && run.progress.queriesTotal === 0}
+                  formatValueLabel={() => formatProgress(run.progress.queriesDone, run.progress.queriesTotal)}
+                  variant={progressVariant(run.status, hasBatchFailure)}
+                />
               ) : null}
+
+              {run.email_error ? <Banner status="error" title="邮件发送失败" description={run.email_error} /> : null}
+              {detail.stallReason ? <Banner status="warning" title="任务超时" description={detail.stallReason} /> : null}
 
               <VStack gap={2}>
                 <Heading level={2}>来源进度与耗时</Heading>
@@ -754,10 +748,11 @@ export function StatusPage() {
                       },
                     },
                     {
-                      width: proportional(2, { minWidth: 200 }),
+                      width: proportional(2, { minWidth: 190 }),
                       key: "progress",
                       header: "真实进度",
                       renderCell: (row) => {
+                        if (row.queries_total <= 0) return <Text type="supporting" color="secondary">—</Text>;
                         const extras = [
                           row.checkpoint.parkedCount > 0 ? `搁置 ${row.checkpoint.parkedCount}` : "",
                           row.checkpoint.pendingItems > 0 ? `页内待续 ${row.checkpoint.pendingItems}` : "",
@@ -779,19 +774,15 @@ export function StatusPage() {
                       },
                     },
                     {
-                      width: proportional(2, { minWidth: 190 }),
+                      width: proportional(2, { minWidth: 200 }),
                       key: "timing",
                       header: "耗时 / 等待",
                       renderCell: (row) => {
-                        const waitText = row.defer_count > 0
-                          ? `延后 ${row.defer_count} 次${row.defer_wait_sec > 0 ? ` · 等 ${formatDurationSec(row.defer_wait_sec)}` : ""}`
-                          : "";
-                        const limits = rateSummary(row.rate_limits);
+                        const waitLine = compactWaitLine(row);
                         return (
                           <VStack gap={1}>
                             <Text type="body">{formatDurationSec(row.duration_sec)}</Text>
-                            {waitText ? <Text type="supporting" color="secondary">{waitText}</Text> : null}
-                            {limits ? <Text type="supporting" color="secondary">{limits}</Text> : null}
+                            {waitLine ? <Text type="supporting" color="secondary">{waitLine}</Text> : null}
                           </VStack>
                         );
                       },
@@ -819,7 +810,7 @@ export function StatusPage() {
               <VStack gap={3}>
                 <TabList value={detailTab} onChange={setDetailTab} role="tablist" hasDivider>
                   <Tab value="events" label="执行记录" panelId="run-events-panel" />
-                  <Tab value="issues" label="异常与等待" panelId="run-issues-panel" />
+                  <Tab value="issues" label={aiIssues > 0 ? `AI 异常 (${aiIssues})` : "AI 异常"} panelId="run-issues-panel" />
                   <Tab value="meta" label="任务信息" panelId="run-meta-panel" />
                 </TabList>
 
@@ -867,51 +858,22 @@ export function StatusPage() {
                 ) : null}
 
                 {detailTab === "issues" ? (
-                  <VStack gap={3} id="run-issues-panel" role="tabpanel" aria-label="异常与等待">
-                    {detail.stallReason ? <Banner status="warning" title="任务超时" description={detail.stallReason} /> : null}
-                    {run.email_error ? <Banner status="error" title="邮件发送失败" description={run.email_error} /> : null}
-                    <Table
-                      density="compact"
-                      idKey="id"
-                      data={batches.filter((batch) => batch.error || batch.activity.stuckReason || batch.waitReason || batch.diagnostic)}
-                      columns={[
-                        { width: pixel(120), key: "source", header: "来源", renderCell: (row) => SOURCE[row.source] ?? row.source },
-                        { width: proportional(3, { minWidth: 260 }), key: "diagnostic", header: "诊断", renderCell: (row) => row.diagnostic || row.error || row.activity.stuckReason || row.waitReason || "—" },
-                        { width: pixel(172), key: "last", header: "最近活动", renderCell: (row) => activityTime(row.activity.lastActivityAt) },
-                      ]}
-                    />
-                    {rateSummaryRows.length > 0 ? (
-                      <VStack gap={2}>
-                        <Heading level={3}>限流与上游错误统计</Heading>
-                        <Table
-                          density="compact"
-                          idKey="id"
-                          data={rateSummaryRows}
-                          columns={[
-                            { width: pixel(130), key: "source", header: "来源" },
-                            { width: pixel(110), key: "status", header: "状态码" },
-                            { width: pixel(100), key: "count", header: "触发次数" },
-                            { width: proportional(1, { minWidth: 140 }), key: "delay", header: "累计退避等待" },
-                          ]}
-                        />
-                      </VStack>
-                    ) : null}
-                    {detail.issues.length > 0 ? (
-                      <VStack gap={2}>
-                        <Heading level={3}>AI 处理失败明细</Heading>
-                        <Table
-                          density="compact"
-                          idKey="id"
-                          data={detail.issues}
-                          columns={[
-                            { width: pixel(110), key: "source", header: "来源", renderCell: (row) => SOURCE[row.source] ?? row.source },
-                            { width: proportional(1, { minWidth: 140 }), key: "matched_target", header: "目标" },
-                            { width: proportional(2, { minWidth: 180 }), key: "translation_error", header: "翻译", renderCell: (row) => row.translation_error || "—" },
-                            { width: proportional(2, { minWidth: 180 }), key: "relevance_error", header: "评分", renderCell: (row) => row.relevance_error || "—" },
-                          ]}
-                        />
-                      </VStack>
-                    ) : null}
+                  <VStack gap={3} id="run-issues-panel" role="tabpanel" aria-label="AI 异常">
+                    {detail.issues.length === 0 ? (
+                      <Text type="body" color="secondary">本次任务没有 AI 翻译或评分异常</Text>
+                    ) : (
+                      <Table
+                        density="compact"
+                        idKey="id"
+                        data={detail.issues}
+                        columns={[
+                          { width: pixel(110), key: "source", header: "来源", renderCell: (row) => SOURCE[row.source] ?? row.source },
+                          { width: proportional(1, { minWidth: 160 }), key: "matched_target", header: "目标" },
+                          { width: proportional(2, { minWidth: 180 }), key: "translation_error", header: "翻译", renderCell: (row) => row.translation_error || "—" },
+                          { width: proportional(2, { minWidth: 180 }), key: "relevance_error", header: "评分", renderCell: (row) => row.relevance_error || "—" },
+                        ]}
+                      />
+                    )}
                   </VStack>
                 ) : null}
 
@@ -920,35 +882,10 @@ export function StatusPage() {
                     <Table
                       density="compact"
                       idKey="key"
-                      data={[
-                        { key: "任务 ID", value: run.id },
-                        { key: "触发", value: run.trigger === "manual" ? "手动" : "定时" },
-                        { key: "范围", value: scopeLabel(run) },
-                        { key: "开始时间", value: activityTime(run.started_at) },
-                        { key: "采集窗口", value: `${time(run.window_start)} — ${time(run.window_end)}` },
-                        { key: "采集结束", value: activityTime(run.collection_ended_at) },
-                        { key: "采集用时", value: run.collection_duration_sec != null ? formatDurationSec(run.collection_duration_sec) : "—" },
-                        { key: "任务结束", value: activityTime(run.finished_at) },
-                        { key: "总跨度（含收尾/重发）", value: durationBetween(run.started_at, run.finished_at) },
-                        { key: "邮件状态", value: `${EMAIL[run.email_status ?? ""] ?? "尚未发送"}${run.email_failed_count > 0 ? `（历史失败 ${run.email_failed_count} 次）` : ""}` },
-                        { key: "数据漏斗（返回 / 命中 / 入库 / 可投递）", value: `${run.progress.received.toLocaleString()} / ${run.progress.fetched.toLocaleString()} / ${(detail.records.stored ?? 0).toLocaleString()} / ${(detail.records.deliverable ?? 0).toLocaleString()}` },
-                        { key: "去重 / 过滤", value: `${run.progress.deduped.toLocaleString()} / ${run.progress.filtered.toLocaleString()}` },
-                        { key: "说明", value: run.notes || "—" },
-                      ]}
+                      data={metaRows}
                       columns={[
-                        { width: pixel(220), key: "key", header: "项目" },
+                        { width: pixel(180), key: "key", header: "项目" },
                         { width: proportional(3, { minWidth: 240 }), key: "value", header: "值" },
-                      ]}
-                    />
-                    <Table
-                      density="compact"
-                      idKey="id"
-                      data={batches}
-                      columns={[
-                        { width: pixel(120), key: "source", header: "来源", renderCell: (row) => SOURCE[row.source] ?? row.source },
-                        { width: proportional(2, { minWidth: 180 }), key: "query", header: "最近目标", renderCell: (row) => [row.query?.countryName, row.query?.targetName].filter(Boolean).join(" / ") || "—" },
-                        { width: proportional(3, { minWidth: 240 }), key: "terms", header: "检索条件", renderCell: (row) => row.query?.query || row.query?.terms?.join(" / ") || "—" },
-                        { width: pixel(172), key: "last", header: "最近活动", renderCell: (row) => activityTime(row.activity.lastActivityAt) },
                       ]}
                     />
                   </VStack>

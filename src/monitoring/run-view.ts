@@ -220,7 +220,8 @@ export function buildBatchDiagnostic(input: {
     else if (term) parts.push(`"${term}"`);
     if (input.checkpoint.parkedCount > 0) parts.push(`搁置 ${input.checkpoint.parkedCount} 条`);
     if (input.checkpoint.pendingItems > 0) parts.push(`页内待续 ${input.checkpoint.pendingItems} 条`);
-    if ((input.deferCount ?? 0) >= 20) parts.push(`延后 ${input.deferCount} 次`);
+    const alreadyMentionsDefer = parts[0]?.includes("等待过久") || (input.deferCount ? parts[0]?.includes(`${input.deferCount} 次`) : false);
+    if ((input.deferCount ?? 0) >= 20 && !alreadyMentionsDefer) parts.push(`延后 ${input.deferCount} 次`);
   }
 
   return parts.length > 0 ? parts.join(" · ") : null;
