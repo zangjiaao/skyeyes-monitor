@@ -307,4 +307,39 @@ describe("数据分级保留与分批清理", () => {
     expect(sqlite.prepare("SELECT COUNT(*) AS n FROM runs").get()).toEqual({ n: 0 });
     sqlite.close();
   });
+
+  it("保留期清理保护自动重试窗口内发信失败的运行记录，超窗后允许清理", async () => {
+    const sqlite = openDatabase();
+    const db = asD1(sqlite);
+    const now = new Date("2026-11-20T10:00:00.000Z");
+
+    // Within 24h auto-retry window: window_end is 8h ago, email_status='failed', email_sent_at IS NULL
+    sqlite.prepare(
+      `INSERT INTO runs (id, slot_key, trigger, status, window_start, window_end, started_at, deadline_at, finished_at, email_status)
+       VALUES ('run-retry-fresh', 'slot:fresh', 'schedule', 'incomplete',
+               '2026-11-19T02:00:00.000Z', '2026-11-20T02:00:00.000Z',
+               '2026-11-20T02:00:00.000Z', '2026-11-20T03:00:00.000Z', '2026-11-20T03:05:00.000Z', 'failed')`,
+    ).run();
+    // Outside 24h auto-retry window: window_end is 3 days ago
+    sqlite.prepare(
+      `INSERT INTO runs (id, slot_key, trigger, status, window_start, window_end, started_at, deadline_at, finished_at, email_status)
+       VALUES ('run-retry-stale', 'slot:stale', 'schedule', 'incomplete',
+               '2026-11-16T02:00:00.000Z', '2026-11-17T02:00:00.000Z',
+               '2026-11-17T02:00:00.000Z', '2026-11-17T03:00:00.000Z', '2026-11-17T03:05:00.000Z', 'failed')`,
+    ).run();
+
+    insertRecord(sqlite, { id: "rec-fresh-fail", runId: "run-retry-fresh", collectedAt: "2026-11-18T12:00:00.000Z" });
+    insertRecord(sqlite, { id: "rec-stale-fail", runId: "run-retry-stale", collectedAt: "2026-11-17T03:00:00.000Z" });
+
+    await pruneExpiredData(db, {
+      recordRetentionDays: 1,
+      noiseRetentionDays: 1,
+      eventRetentionDays: 2,
+      logRetentionDays: 30,
+    }, { now });
+
+    const left = (sqlite.prepare("SELECT id FROM records ORDER BY id").all() as Array<{ id: string }>).map((r) => r.id);
+    expect(left).toEqual(["rec-fresh-fail"]);
+    sqlite.close();
+  });
 });

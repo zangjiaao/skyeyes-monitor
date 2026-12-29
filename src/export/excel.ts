@@ -30,6 +30,16 @@ export interface WorkbookInput {
 const DATE_FORMAT = "yyyy-mm-dd hh:mm";
 const PUBLISHED_COLUMN = 1;
 const COLLECTED_COLUMN = 9;
+export const EXCEL_CELL_MAX_CHARS = 32_767;
+const EXCEL_TRUNCATED_SUFFIX = "\n...[已截断，超出 Excel 单元格 32767 字符上限]";
+
+function clampExcelCell(value: string): string {
+  if (value.length <= EXCEL_CELL_MAX_CHARS) return value;
+  let limit = EXCEL_CELL_MAX_CHARS - EXCEL_TRUNCATED_SUFFIX.length;
+  const lastCode = value.charCodeAt(limit - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) limit -= 1;
+  return `${value.slice(0, limit)}${EXCEL_TRUNCATED_SUFFIX}`;
+}
 
 function headersFor(timeZone: string, reference: Date): string[] {
   return [
@@ -73,21 +83,21 @@ function sheetName(name: string, used: Set<string>): string {
 
 function row(record: ExcelRecord, period: PeriodLabel, timeZone: string): Array<string | Date> {
   return [
-    record.originalText,
+    clampExcelCell(record.originalText),
     zonedWallClock(record.publishedAt, timeZone) ?? "",
-    record.authorHandle,
-    record.authorName,
-    record.authorUrl,
-    SOURCE_LABEL[record.source] ?? record.source,
-    record.url,
-    record.countryName,
-    record.matchedTarget,
+    clampExcelCell(record.authorHandle),
+    clampExcelCell(record.authorName),
+    clampExcelCell(record.authorUrl),
+    clampExcelCell(SOURCE_LABEL[record.source] ?? record.source),
+    clampExcelCell(record.url),
+    clampExcelCell(record.countryName),
+    clampExcelCell(record.matchedTarget),
     zonedWallClock(record.collectedAt, timeZone) ?? "",
-    record.translationZh,
+    clampExcelCell(record.translationZh),
     period,
-    record.matchedTerm ?? "",
-    record.relevanceScore ?? "",
-    record.summaryZh ?? "",
+    clampExcelCell(record.matchedTerm ?? ""),
+    clampExcelCell(record.relevanceScore ?? ""),
+    clampExcelCell(record.summaryZh ?? ""),
   ];
 }
 

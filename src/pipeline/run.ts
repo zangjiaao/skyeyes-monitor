@@ -35,11 +35,13 @@ import { findSimilarRecords } from "../records/similar";
 import { translationCell } from "../translate";
 import type { CollectMessage } from "./messages";
 import {
+  AUTO_EMAIL_RETRY_WINDOW_MS,
   COORDINATOR_GATE_DELAY_SEC,
   COORDINATOR_WALL_MS,
   COORDINATOR_WALL_RESERVE_MS,
   DeferredBatchError,
   LEASE_MS,
+  MAX_AUTO_EMAIL_RETRIES,
   MAX_BATCH_ATTEMPTS,
   MAX_DEFER_COUNT,
   MAX_DEFER_WAIT_SEC,
@@ -1942,6 +1944,26 @@ async function releaseDailyEmailClaim(env: Env, runId: string, claimedAt: string
   ).bind(runId, claimedAt).run();
 }
 
+const INCOMPLETE_RUN_NOTE = "有批次未完成，已发送目前收集到的内容。";
+const FINALIZE_FAILED_NOTE = "收尾时生成 Excel 或发送邮件失败。";
+const EMAIL_FAILED_NOTE = "发送邮件失败。";
+const CUMULATIVE_EXCEL_FAILED_NOTE = "历史总表生成失败。";
+
+function appendNoteOnce(notes: string, sentence: string): string {
+  const clean = sentence.trim();
+  if (!clean || notes.includes(clean)) return notes.trim();
+  return [notes.trim(), clean].filter(Boolean).join(" ");
+}
+
+function removeNoteSentence(notes: string, sentence: string): string {
+  if (!notes || !notes.includes(sentence)) return notes.trim();
+  return notes.split(sentence).join(" ").replace(/\s+/g, " ").trim();
+}
+
+function stripTransientEmailFailureNotes(notes: string): string {
+  return removeNoteSentence(removeNoteSentence(notes, FINALIZE_FAILED_NOTE), EMAIL_FAILED_NOTE);
+}
+
 async function sendRunDigestEmails(
   env: Env,
   settings: AppSettings,
@@ -1970,7 +1992,7 @@ async function sendRunDigestEmails(
     const unaddressed = groups.filter((group) => group.emails.length === 0).map((group) => group.name);
     if (unaddressed.length > 0) {
       const sentence = `这些分组配置了邮件，但没有启用的收件人：${unaddressed.join("、")}。`;
-      if (!notes.includes(sentence)) notes = [notes, sentence].filter(Boolean).join(" ");
+      notes = appendNoteOnce(notes, sentence);
     }
     const buckets = emailBuckets(groups);
     if (buckets.length === 0) {
@@ -2018,12 +2040,15 @@ async function sendRunDigestEmails(
         ? `${settings.appBaseUrl}${runWindowDownloadPath(run.id)}`
         : null;
       const attached = Boolean(file.bytes && file.bytes.byteLength <= ATTACHMENT_LIMIT_BYTES);
-      const digestNotes = [
-        input.notes,
-        run.notes ?? "",
-        bucketIncomplete ? "有批次未完成，已发送目前收集到的内容。" : "",
-        file.truncated ? `本轮 Excel 只保留最新 ${MAX_EXCEL_ROWS} 条。` : "",
-      ].filter((part, index, parts) => part && parts.indexOf(part) === index).join(" ");
+      let digestNotes = removeNoteSentence(stripTransientEmailFailureNotes(input.notes), CUMULATIVE_EXCEL_FAILED_NOTE);
+      if (run.notes) {
+        digestNotes = appendNoteOnce(
+          digestNotes,
+          removeNoteSentence(stripTransientEmailFailureNotes(run.notes), CUMULATIVE_EXCEL_FAILED_NOTE),
+        );
+      }
+      if (bucketIncomplete) digestNotes = appendNoteOnce(digestNotes, INCOMPLETE_RUN_NOTE);
+      if (file.truncated) digestNotes = appendNoteOnce(digestNotes, `本轮 Excel 只保留最新 ${MAX_EXCEL_ROWS} 条。`);
       const countries = bucket.groupIds
         .map((id) => input.byCountry.get(id))
         .filter((country): country is DigestCountry => Boolean(country))
@@ -2095,7 +2120,15 @@ async function sendRunDigestEmails(
         recipients,
       };
     }
-    if (anySent) return { emailStatus: "sent", emailError: null, emailTouched: true, notes, recipients };
+    if (anySent) {
+      return {
+        emailStatus: "sent",
+        emailError: null,
+        emailTouched: true,
+        notes: stripTransientEmailFailureNotes(notes),
+        recipients,
+      };
+    }
     await releaseDailyEmailClaim(env, run.id, claimedAt);
     return { emailStatus: "skipped", emailError: null, emailTouched: true, notes, recipients };
   } catch (error) {
@@ -2103,7 +2136,7 @@ async function sendRunDigestEmails(
     emailTouched = true;
     emailStatus = "failed";
     emailError = errorMessage(error).slice(0, 500);
-    notes = [notes, "发送邮件失败。"].filter(Boolean).join(" ");
+    notes = appendNoteOnce(notes, EMAIL_FAILED_NOTE);
     await recordEmailLog(env.DB, {
       runId: run.id,
       kind: "daily",
@@ -2244,8 +2277,8 @@ export async function finalizeRun(env: Env, runId: string, reason: "complete" | 
   const pending = counts?.pending ?? 0;
   const incomplete = reason !== "complete" || failed > 0 || pending > 0 || cancelled > 0;
   let notes = run.notes ?? "";
-  if (incomplete && !notes.includes("有批次未完成，已发送目前收集到的内容。")) {
-    notes = [notes, "有批次未完成，已发送目前收集到的内容。"].filter(Boolean).join(" ");
+  if (incomplete) {
+    notes = appendNoteOnce(notes, INCOMPLETE_RUN_NOTE);
   }
   let emailStatus = "skipped";
   let emailError: string | null = null;
@@ -2257,7 +2290,7 @@ export async function finalizeRun(env: Env, runId: string, reason: "complete" | 
       windowStart: run.window_start,
       windowEnd: run.window_end,
     });
-    if (windowFile.truncated) notes = [notes, `本轮 Excel 只保留最新 ${MAX_EXCEL_ROWS} 条。`].filter(Boolean).join(" ");
+    if (windowFile.truncated) notes = appendNoteOnce(notes, `本轮 Excel 只保留最新 ${MAX_EXCEL_ROWS} 条。`);
     const grouped = await env.DB.prepare(
       `SELECT country_id, country_name, source, COUNT(*) AS n
        FROM records
@@ -2301,7 +2334,7 @@ export async function finalizeRun(env: Env, runId: string, reason: "complete" | 
     emailTouched = true;
     emailStatus = "failed";
     emailError = errorMessage(error).slice(0, 500);
-    notes = [notes, "收尾时生成 Excel 或发送邮件失败。"].filter(Boolean).join(" ");
+    notes = appendNoteOnce(notes, FINALIZE_FAILED_NOTE);
     await recordEmailLog(env.DB, {
       runId,
       kind: "daily",
@@ -2345,10 +2378,11 @@ export async function finalizeRun(env: Env, runId: string, reason: "complete" | 
 async function refreshCumulativeExcel(env: Env, settings: AppSettings, runId: string): Promise<void> {
   try {
     const stored = await storeExcel(env, settings);
+    await removeRunNote(env, runId, CUMULATIVE_EXCEL_FAILED_NOTE);
     if (stored.truncated) await appendRunNote(env, runId, `Excel 只保留最新 ${MAX_EXCEL_ROWS} 条，更早的记录仍在数据库中。`);
   } catch (error) {
     logError("cumulative excel failed", error, { runId });
-    await appendRunNote(env, runId, "历史总表生成失败。");
+    await appendRunNote(env, runId, CUMULATIVE_EXCEL_FAILED_NOTE);
   }
 }
 
@@ -2356,9 +2390,19 @@ async function appendRunNote(env: Env, runId: string, sentence: string): Promise
   const row = await env.DB.prepare("SELECT notes FROM runs WHERE id = ?")
     .bind(runId)
     .first<{ notes: string | null }>();
-  if (!row || (row.notes ?? "").includes(sentence)) return;
-  const notes = [row.notes ?? "", sentence].filter((part) => part.length > 0).join(" ");
-  await env.DB.prepare("UPDATE runs SET notes = ? WHERE id = ?").bind(notes, runId).run();
+  if (!row) return;
+  const next = appendNoteOnce(row.notes ?? "", sentence);
+  if (next === (row.notes ?? "").trim()) return;
+  await env.DB.prepare("UPDATE runs SET notes = ? WHERE id = ?").bind(next || null, runId).run();
+}
+
+async function removeRunNote(env: Env, runId: string, sentence: string): Promise<void> {
+  const row = await env.DB.prepare("SELECT notes FROM runs WHERE id = ?")
+    .bind(runId)
+    .first<{ notes: string | null }>();
+  if (!row || !row.notes || !row.notes.includes(sentence)) return;
+  const next = removeNoteSentence(row.notes, sentence);
+  await env.DB.prepare("UPDATE runs SET notes = ? WHERE id = ?").bind(next || null, runId).run();
 }
 
 export async function handleDeadLetter(env: Env, message: CollectMessage): Promise<void> {
@@ -2538,13 +2582,23 @@ export async function finalizeOverdue(
       await finalizeRun(env, row.id, "preempt");
     }
   }
+  const retryCutoff = new Date(now.getTime() - AUTO_EMAIL_RETRY_WINDOW_MS).toISOString();
   const rows = await env.DB.prepare(
     `SELECT id FROM runs
      WHERE deadline_at <= ? AND (
        status IN ('running', 'partial')
-       OR (status = 'incomplete' AND email_status = 'failed' AND email_sent_at IS NULL)
+       OR (
+         status = 'incomplete'
+         AND email_status = 'failed'
+         AND email_sent_at IS NULL
+         AND window_end >= ?
+         AND (
+           SELECT COUNT(*) FROM email_log
+           WHERE email_log.run_id = runs.id AND email_log.kind = 'daily' AND email_log.status = 'failed'
+         ) < ?
+       )
      )`,
-  ).bind(now.toISOString()).all<{ id: string }>();
+  ).bind(now.toISOString(), retryCutoff, MAX_AUTO_EMAIL_RETRIES).all<{ id: string }>();
   for (const row of rows.results) {
     if (swept.has(row.id)) continue;
     const current = await env.DB.prepare("SELECT status FROM runs WHERE id = ?")
@@ -2554,6 +2608,7 @@ export async function finalizeOverdue(
       await postponeCollectionDeadline(env, row.id, now);
       continue;
     }
-    await finalizeRun(env, row.id, "deadline");
+    const retryReason = current?.status === "incomplete" ? "complete" : "deadline";
+    await finalizeRun(env, row.id, retryReason);
   }
 }

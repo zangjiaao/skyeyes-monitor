@@ -132,4 +132,29 @@ describe("Excel", () => {
     expect(newYork["示例国家甲"][0][1]).toBe("发布时间（America/New_York, UTC-4）");
     expect(newYork["示例国家甲"].map((row) => row[11])).toEqual(["时段", "今日", "更早"]);
   });
+
+  it("超过 Excel 32767 字符上限的文本会被安全截断且不抛错", () => {
+    const longOriginal = `${"A".repeat(32730)}${"🚀".repeat(40)}${"B".repeat(50000)}`;
+    const longTranslation = "译".repeat(50194);
+    const sheets = sheetsFor([
+      record({
+        countryName: "示例国家甲",
+        publishedAt: "2026-10-11T06:00:00.000Z",
+        collectedAt: "2026-10-12T02:00:00.000Z",
+        originalText: longOriginal,
+        translationZh: longTranslation,
+        url: "https://x.com/someone/status/long-article",
+      }),
+    ]);
+    const row = sheets["示例国家甲"][1];
+    expect(row[0].length).toBeLessThanOrEqual(32767);
+    expect(row[0]).toContain("已截断");
+    expect(row[10].length).toBeLessThanOrEqual(32767);
+    expect(row[10]).toContain("已截断");
+    // Ensure we never leave an unpaired UTF-16 high surrogate at the truncation cut
+    const suffixIndex = row[0].indexOf("\n...");
+    expect(suffixIndex).toBeGreaterThan(0);
+    const codeBeforeSuffix = row[0].charCodeAt(suffixIndex - 1);
+    expect(codeBeforeSuffix >= 0xd800 && codeBeforeSuffix <= 0xdbff).toBe(false);
+  });
 });

@@ -35,6 +35,9 @@ export const FINALIZING_GRACE_MS = 20 * 60 * 1000;
 export const FINALIZE_LEASE_MS = 15 * 60 * 1000;
 /** Extra wait so the continuation does not race the attempt that still owns the lease. */
 export const FINALIZE_RETRY_BUFFER_SEC = 15;
+/** Only auto-retry failed daily emails within 24 hours of window_end and up to 6 times. */
+export const AUTO_EMAIL_RETRY_WINDOW_MS = 24 * 60 * 60 * 1000;
+export const MAX_AUTO_EMAIL_RETRIES = 6;
 
 export function finalizeRetryDelaySeconds(leaseUntil: string, now = Date.now()): number {
   const remainingMs = Date.parse(leaseUntil) - now;

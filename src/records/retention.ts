@@ -1,4 +1,5 @@
 import { DELIVERABLE_SQL } from "../domain/gate";
+import { AUTO_EMAIL_RETRY_WINDOW_MS } from "../pipeline/lease";
 
 export const RECORD_RETENTION_DAYS_DEFAULT = 3;
 export const NOISE_RETENTION_DAYS_DEFAULT = 1;
@@ -46,10 +47,18 @@ function marks(count: number): string {
   return Array.from({ length: count }, () => "?").join(",");
 }
 
-async function activeRunIds(db: D1Database): Promise<string[]> {
+async function activeRunIds(db: D1Database, now: Date): Promise<string[]> {
+  const retryCutoff = new Date(now.getTime() - AUTO_EMAIL_RETRY_WINDOW_MS).toISOString();
   const rows = await db.prepare(
-    "SELECT id FROM runs WHERE status IN ('running', 'partial', 'finalizing')",
-  ).all<{ id: string }>();
+    `SELECT id FROM runs
+     WHERE status IN ('running', 'partial', 'finalizing')
+        OR (
+          status = 'incomplete'
+          AND email_status = 'failed'
+          AND email_sent_at IS NULL
+          AND window_end >= ?
+        )`,
+  ).bind(retryCutoff).all<{ id: string }>();
   return rows.results.map((row) => row.id);
 }
 
@@ -258,7 +267,7 @@ export async function pruneExpiredData(
 
   const needsActive = (maxRecords > 0 && (policy.noiseRetentionDays > 0 || policy.recordRetentionDays > 0))
     || (maxLogs > 0 && policy.eventRetentionDays > 0);
-  const activeIds = needsActive ? (await activeRunIds(db)).slice(0, 15) : [];
+  const activeIds = needsActive ? (await activeRunIds(db, now)).slice(0, 15) : [];
   const activeClause = activeIds.length > 0 ? ` AND run_id NOT IN (${marks(activeIds.length)})` : "";
 
   if (maxRecords > 0 && (policy.noiseRetentionDays > 0 || policy.recordRetentionDays > 0)) {
