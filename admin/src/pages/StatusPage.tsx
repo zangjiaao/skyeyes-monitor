@@ -2,11 +2,21 @@ import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
+import { Card } from "@astryxdesign/core/Card";
 import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
 import { Dialog, DialogHeader } from "@astryxdesign/core/Dialog";
 import { Divider } from "@astryxdesign/core/Divider";
-import { Grid } from "@astryxdesign/core/Grid";
-import { HStack, VStack } from "@astryxdesign/core/Layout";
+import { useMediaQuery } from "@astryxdesign/core/hooks";
+import { Icon } from "@astryxdesign/core/Icon";
+import {
+  HStack,
+  Layout,
+  LayoutContent,
+  LayoutHeader,
+  LayoutPanel,
+  VStack,
+} from "@astryxdesign/core/Layout";
+import { MetadataList, MetadataListItem } from "@astryxdesign/core/MetadataList";
 import { ProgressBar } from "@astryxdesign/core/ProgressBar";
 import { Selector } from "@astryxdesign/core/Selector";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
@@ -22,7 +32,7 @@ const STATUS: Record<string, string> = {
 const SOURCE: Record<string, string> = { x: "X", google_news: "Google News", gdelt: "GDELT" };
 const EMAIL: Record<string, string> = { sent: "已发送", failed: "发送失败", skipped: "未发送", sending: "发送中" };
 const EVENTS: Record<string, string> = {
-  "run started": "任务开始", "batch started": "开始或恢复来源", "source query request": "请求上游",
+  "run started": "任务开始", "batch started": "开始或恢复", "source query request": "请求上游",
   "source query response": "收到响应", "source query wait": "接口等待", "source query result": "命中校验",
   "source page stored": "保存本页", "source query cached": "复用查询", "source query skipped": "跳过检索",
   "source query error": "请求失败", "batch deferred": "延后续跑", "batch retry": "错误重试",
@@ -30,11 +40,11 @@ const EVENTS: Record<string, string> = {
   "daily email resent": "补发日报",
 };
 const REASONS: Record<string, string> = {
-  global_duplicate: "与已有内容重复", page_duplicate_or_invalid: "页内重复或格式无效", insert_conflict: "已存在相同记录",
-  "time:out_of_window": "超出采集窗口", "time:unknown": "发布时间不明", relevance: "相关度不足",
-  "rule:short": "正文过短", "rule:word": "命中排除词", "rule:blocked": "账号被屏蔽",
-  "rule:retweet": "转发", "rule:ad": "广告", "rule:followers": "粉丝数不足", "rule:account_age": "账号年龄不足",
-  missing_attribution: "缺少命中目标", record_error: "条目处理异常",
+  global_duplicate: "重复", page_duplicate_or_invalid: "页内重复", insert_conflict: "已存在",
+  "time:out_of_window": "超窗口", "time:unknown": "时间不明", relevance: "相关度不足",
+  "rule:short": "过短", "rule:word": "排除词", "rule:blocked": "屏蔽账号",
+  "rule:retweet": "转发", "rule:ad": "广告", "rule:followers": "粉丝不足", "rule:account_age": "新号",
+  missing_attribution: "无归属", record_error: "处理异常",
 };
 
 const isActive = (status: string) => ["running", "partial", "finalizing"].includes(status);
@@ -88,7 +98,6 @@ interface Query {
   query?: string;
   step?: number;
   page?: number;
-  estimatedCredits?: number;
   truncated?: boolean;
   edition?: string;
   rawItems?: number;
@@ -96,17 +105,11 @@ interface Query {
   inserted?: number;
   added?: number;
   storeOnly?: number;
-  deduped?: number;
-  filtered?: number;
-  providerFiltered?: number;
   status?: number;
   error?: string;
   reason?: string;
   reasons?: Record<string, number>;
   deferred?: boolean;
-  deferReason?: string;
-  nextStep?: number;
-  nextPage?: number;
   delaySeconds?: number;
   unprocessed?: number;
 }
@@ -229,7 +232,7 @@ function eventSummary(event: Event): string {
   const d = event.details;
   if (event.type === "run finalized") {
     if (d.reason === "preempt") return "已到下一次定时运行，按已有结果结束";
-    if (d.reason === "deadline") return "采集长时间没有进展，按已有结果结束";
+    if (d.reason === "deadline") return "采集长时间无进展，按已有结果结束";
     return "采集完成，汇总结束";
   }
   if (event.type === "source query request") {
@@ -241,14 +244,14 @@ function eventSummary(event: Event): string {
     return parts.length > 0 ? parts.join(" · ") : "发起请求";
   }
   if (event.type === "source query response") return `HTTP ${d.status ?? "—"}`;
-  if (event.type === "source query result") return `上游返回 ${d.rawItems ?? 0} → 命中 ${d.matchedItems ?? 0}${d.truncated ? " · 未满页" : ""}`;
-  if (event.type === "source query cached") return `复用同一查询 · 命中 ${d.matchedItems ?? 0}`;
+  if (event.type === "source query result") return `返回 ${d.rawItems ?? 0} → 命中 ${d.matchedItems ?? 0}${d.truncated ? " · 未满页" : ""}`;
+  if (event.type === "source query cached") return `复用查询 · 命中 ${d.matchedItems ?? 0}`;
   if (event.type === "source query skipped") return d.reason ?? "跳过";
   if (event.type === "source page stored") {
-    const reasons = Object.entries(d.reasons ?? {}).map(([reason, count]) => `${REASONS[reason] ?? reason} ${count}`).join("；");
-    return `入库 ${d.inserted ?? 0} · 可投递 ${d.added ?? 0}${d.storeOnly ? ` · 仅留档 ${d.storeOnly}` : ""}${reasons ? `；${reasons}` : ""}${d.deferred ? `；剩余 ${d.unprocessed ?? 0} 条待续` : ""}`;
+    const reasons = Object.entries(d.reasons ?? {}).map(([reason, count]) => `${REASONS[reason] ?? reason} ${count}`).join("、");
+    return `投递 +${d.added ?? 0}${d.inserted && d.inserted !== d.added ? `（入库 ${d.inserted}）` : ""}${reasons ? ` · 过滤: ${reasons}` : ""}${d.deferred ? ` · 剩余 ${d.unprocessed ?? 0} 待续` : ""}`;
   }
-  if (event.type === "batch deferred" || event.type === "source query wait") return `${d.reason ?? "等待续跑"}；${d.delaySeconds ?? 0} 秒后唤醒`;
+  if (event.type === "batch deferred" || event.type === "source query wait") return `${d.reason ?? "等待续跑"}（${d.delaySeconds ?? 0}s 后唤醒）`;
   return d.error ?? d.reason ?? "—";
 }
 
@@ -322,6 +325,14 @@ function batchLabel(batch: Batch): string {
   })[batch.activity.label] ?? batch.activity.label;
 }
 
+function batchVariant(batch: Batch): "error" | "success" | "neutral" | "warning" | "accent" {
+  if (batch.activity.stuckReason || batch.status === "failed") return "error";
+  if (batch.status === "done") return "success";
+  if (batch.status === "cancelled") return "neutral";
+  if (batch.status === "queued" || batch.phase === "pacing") return "warning";
+  return "accent";
+}
+
 function progressVariant(status: string, hasError: boolean): "success" | "error" | "warning" | "accent" | "neutral" {
   if (status === "completed" || status === "done") return "success";
   if (status === "failed" || hasError) return "error";
@@ -341,9 +352,102 @@ function compactWaitLine(batch: Batch): string | null {
   return details.length > 0 ? `${waitText}（${details.join(" · ")}）` : waitText;
 }
 
+function RunPropertiesRail({
+  detail,
+  zone,
+}: {
+  detail: Detail;
+  zone: string;
+}) {
+  const { run, records } = detail;
+  const aiIssues = (records.translationFailed ?? 0) + (records.relevanceFailed ?? 0);
+  const collectionDur = run.collection_duration_sec != null
+    ? formatDurationSec(run.collection_duration_sec)
+    : durationBetween(run.started_at, run.finished_at);
+  const totalDur = durationBetween(run.started_at, run.finished_at);
+  const showTotalSpan = Boolean(
+    run.finished_at && run.collection_ended_at && run.finished_at !== run.collection_ended_at && totalDur !== collectionDur,
+  );
+  return (
+    <VStack gap={5}>
+      <MetadataList title="任务概览" label={{ position: "start", width: 84 }}>
+        <MetadataListItem label="采集状态">{runState(run)}</MetadataListItem>
+        <MetadataListItem label="采集用时">
+          <Text type="body" hasTabularNumbers>{collectionDur}</Text>
+        </MetadataListItem>
+        <MetadataListItem label="来源完成">
+          <Text type="body" hasTabularNumbers>{`${run.progress.done} / ${run.batches_total}`}</Text>
+        </MetadataListItem>
+        <MetadataListItem label="可投递新增">
+          <Text type="body" weight="semibold" hasTabularNumbers>{`${(records.deliverable ?? run.records_added).toLocaleString()} 条`}</Text>
+        </MetadataListItem>
+        <MetadataListItem label="AI 处理">
+          <Text type="body" color={aiIssues > 0 ? "primary" : "secondary"}>
+            {aiIssues > 0 ? `异常 ${aiIssues} 条` : "正常"}
+          </Text>
+        </MetadataListItem>
+        <MetadataListItem label="日报邮件">{emailState(run)}</MetadataListItem>
+      </MetadataList>
+
+      <Divider />
+
+      <MetadataList title="时间与窗口" label={{ position: "start", width: 84 }}>
+        <MetadataListItem label="采集窗口">
+          <VStack gap={0.5}>
+            <Text type="supporting" color="primary" hasTabularNumbers>{formatTime(run.window_start, zone)}</Text>
+            <Text type="supporting" color="secondary" hasTabularNumbers>{`→ ${formatTime(run.window_end, zone)}`}</Text>
+          </VStack>
+        </MetadataListItem>
+        <MetadataListItem label="开始时间">
+          <Text type="supporting" color="primary" hasTabularNumbers>{preciseTime(run.started_at, zone)}</Text>
+        </MetadataListItem>
+        <MetadataListItem label="采集结束">
+          <Text type="supporting" color="primary" hasTabularNumbers>{preciseTime(run.collection_ended_at ?? run.finished_at, zone)}</Text>
+        </MetadataListItem>
+        {showTotalSpan ? (
+          <MetadataListItem label="收尾结束">
+            <Text type="supporting" color="secondary" hasTabularNumbers>{`${preciseTime(run.finished_at, zone)}（${totalDur}）`}</Text>
+          </MetadataListItem>
+        ) : null}
+      </MetadataList>
+
+      <Divider />
+
+      <MetadataList title="数据漏斗" label={{ position: "start", width: 84 }}>
+        <MetadataListItem label="返回 / 命中">
+          <Text type="supporting" color="primary" hasTabularNumbers>{`${run.progress.received.toLocaleString()} / ${run.progress.fetched.toLocaleString()}`}</Text>
+        </MetadataListItem>
+        <MetadataListItem label="入库 / 投递">
+          <Text type="supporting" color="primary" hasTabularNumbers>{`${(records.stored ?? 0).toLocaleString()} / ${(records.deliverable ?? 0).toLocaleString()}`}</Text>
+        </MetadataListItem>
+        <MetadataListItem label="去重 / 过滤">
+          <Text type="supporting" color="primary" hasTabularNumbers>{`${run.progress.deduped.toLocaleString()} / ${run.progress.filtered.toLocaleString()}`}</Text>
+        </MetadataListItem>
+      </MetadataList>
+
+      <Divider />
+
+      <MetadataList title="任务属性" label={{ position: "start", width: 84 }}>
+        <MetadataListItem label="范围">
+          <Text type="supporting" color="primary">{scopeLabel(run)}</Text>
+        </MetadataListItem>
+        <MetadataListItem label="任务 ID">
+          <Text type="code" maxLines={1}>{run.id}</Text>
+        </MetadataListItem>
+        {run.notes ? (
+          <MetadataListItem label="说明">
+            <Text type="supporting" color="secondary">{run.notes}</Text>
+          </MetadataListItem>
+        ) : null}
+      </MetadataList>
+    </VStack>
+  );
+}
+
 export function StatusPage() {
   const [params, setParams] = useSearchParams();
   const selectedId = params.get("run") ?? "";
+  const isNarrow = useMediaQuery("(max-width: 1120px)");
   const [overview, setOverview] = useState<Overview | null>(null);
   const [history, setHistory] = useState<History | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
@@ -351,6 +455,7 @@ export function StatusPage() {
   const [eventCursor, setEventCursor] = useState<number | null>(null);
   const [eventTrail, setEventTrail] = useState<Array<number | null>>([]);
   const [eventSource, setEventSource] = useState("all");
+  const [eventLevel, setEventLevel] = useState<"key" | "all">("key");
   const [detailTab, setDetailTab] = useState("events");
   const [historyPage, setHistoryPage] = useState(1);
   const [filter, setFilter] = useState("all");
@@ -365,6 +470,7 @@ export function StatusPage() {
   const [cancelId, setCancelId] = useState<string | null>(null);
   const [resendId, setResendId] = useState<string | null>(null);
   const [environmentOpen, setEnvironmentOpen] = useState(false);
+  const [propertiesOpen, setPropertiesOpen] = useState(false);
 
   function openRun(id: string) {
     setDetail(null);
@@ -373,7 +479,9 @@ export function StatusPage() {
     setEventCursor(null);
     setEventTrail([]);
     setEventSource("all");
+    setEventLevel("key");
     setDetailTab("events");
+    setPropertiesOpen(false);
     setParams({ run: id });
   }
 
@@ -381,6 +489,7 @@ export function StatusPage() {
     setDetail(null);
     setEventPage(null);
     setDetailError("");
+    setPropertiesOpen(false);
     setParams({});
   }
 
@@ -423,6 +532,7 @@ export function StatusPage() {
         const eventQuery = new URLSearchParams();
         if (eventCursor !== null) eventQuery.set("before", String(eventCursor));
         if (eventSource !== "all") eventQuery.set("source", eventSource);
+        if (eventLevel === "key") eventQuery.set("level", "key");
         const querySuffix = eventQuery.toString() ? `?${eventQuery.toString()}` : "";
         const [result, events] = await Promise.all([
           api<Detail>(`/api/runs/${encodeURIComponent(selectedId)}`),
@@ -445,7 +555,7 @@ export function StatusPage() {
     void reload();
     const timer = autoRefresh ? window.setInterval(() => { if (!document.hidden) void reload(); }, 10000) : null;
     return () => { alive = false; if (timer !== null) window.clearInterval(timer); };
-  }, [selectedId, eventCursor, eventSource, detailTab, autoRefresh, refreshKey]);
+  }, [selectedId, eventCursor, eventSource, eventLevel, detailTab, autoRefresh, refreshKey]);
 
   async function action(type: "requeue" | "cancel" | "resend", runId?: string) {
     if (actionBusy) return;
@@ -479,7 +589,6 @@ export function StatusPage() {
 
   const zone = overview?.timezone ?? "Asia/Shanghai";
   const time = (value?: string | null) => formatTime(value, zone);
-  const activityTime = (value?: string | null) => preciseTime(value, zone);
   const clock = (value?: string | null) => value
     ? new Intl.DateTimeFormat("zh-CN", { timeZone: zone, hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }).format(new Date(value))
     : "—";
@@ -496,405 +605,386 @@ export function StatusPage() {
       || (batch.status === "failed" && batch.error?.startsWith("未入队"))),
   );
 
-  const metaRows = run && detail ? (() => {
-    const collectionDur = run.collection_duration_sec != null
-      ? formatDurationSec(run.collection_duration_sec)
-      : durationBetween(run.started_at, run.finished_at);
-    const totalDur = durationBetween(run.started_at, run.finished_at);
-    const rows = [
-      { key: "任务 ID", value: run.id },
-      { key: "范围与触发", value: `${scopeLabel(run)} · ${run.trigger === "manual" ? "手动" : "定时"}` },
-      { key: "采集窗口", value: `${time(run.window_start)} — ${time(run.window_end)}` },
-      { key: "起止与用时", value: `${activityTime(run.started_at)} → ${activityTime(run.collection_ended_at ?? run.finished_at)}（${collectionDur}）` },
-    ];
-    if (run.finished_at && run.collection_ended_at && run.finished_at !== run.collection_ended_at && totalDur !== collectionDur) {
-      rows.push({ key: "收尾结束（含重发）", value: `${activityTime(run.finished_at)}（总跨度 ${totalDur}）` });
-    }
-    rows.push(
-      { key: "数据漏斗", value: `返回 ${run.progress.received.toLocaleString()} → 命中 ${run.progress.fetched.toLocaleString()} → 入库 ${(detail.records.stored ?? 0).toLocaleString()} → 可投递 ${(detail.records.deliverable ?? 0).toLocaleString()}（去重 ${run.progress.deduped.toLocaleString()} · 过滤 ${run.progress.filtered.toLocaleString()}）` },
-      { key: "说明", value: run.notes || "—" },
-    );
-    return rows;
-  })() : [];
-
   return (
-    <VStack gap={5}>
+    <>
       {!selectedId ? (
-        <>
-          <HStack justify="between" align="center" wrap="wrap" gap={3}>
-            <Heading level={1}>系统状态</Heading>
-            <HStack gap={3} align="center" wrap="wrap">
-              <Text type="supporting" color="secondary">{clock(updatedAt)}</Text>
-              <CheckboxInput label="自动刷新" value={autoRefresh} onChange={setAutoRefresh} />
-              <Button label="刷新" variant="secondary" size="sm" onClick={() => setRefreshKey((key) => key + 1)} />
-              <Button label="环境" variant="ghost" size="sm" onClick={() => setEnvironmentOpen(true)} />
-            </HStack>
-          </HStack>
-          {error ? <Banner status="error" title="刷新失败" description={error} /> : null}
-          {notice ? <Banner status="success" title={notice} isDismissable onDismiss={() => setNotice("")} /> : null}
-          {actionError ? <Banner status="error" title="操作失败" description={actionError} /> : null}
-
-          <VStack gap={3}>
-            <HStack justify="between" align="center" gap={3} wrap="wrap">
-              <Heading level={2}>任务列表</Heading>
-              <Selector
-                label="任务状态"
-                isLabelHidden
-                value={filter}
-                onChange={(value) => { setFilter(value); setHistoryPage(1); }}
-                options={[
-                  { value: "all", label: "全部状态" },
-                  { value: "active", label: "执行中" },
-                  { value: "attention", label: "需要关注" },
-                  { value: "completed", label: "已完成" },
-                  { value: "cancelled", label: "已取消" },
-                ]}
-              />
-            </HStack>
-
-            <Table
-              density="balanced"
-              idKey="id"
-              data={history?.runs ?? []}
-              columns={[
-                {
-                  width: pixel(152),
-                  key: "started_at",
-                  header: "开始",
-                  renderCell: (row) => {
-                    const hint = partialScopeHint(row);
-                    return (
-                      <VStack gap={1}>
-                        <Text type="body">{time(row.started_at)}</Text>
-                        {hint ? <Text type="supporting" color="secondary">{hint}</Text> : null}
-                      </VStack>
-                    );
-                  },
-                },
-                { width: pixel(108), key: "status", header: "采集", renderCell: runState },
-                { width: pixel(116), key: "email", header: "邮件", renderCell: emailState },
-                {
-                  width: proportional(2, { minWidth: 200 }),
-                  key: "progress",
-                  header: "真实进度",
-                  renderCell: (row) => {
-                    if (row.progress.queriesTotal <= 0 && !isActive(row.status)) {
-                      return <Text type="supporting" color="secondary">—</Text>;
-                    }
-                    return (
-                      <ProgressBar
-                        label="检索进度"
-                        isLabelHidden
-                        value={row.progress.queriesDone}
-                        max={Math.max(1, row.progress.queriesTotal)}
-                        hasValueLabel
-                        isIndeterminate={isActive(row.status) && row.progress.queriesTotal === 0}
-                        formatValueLabel={() => formatProgress(row.progress.queriesDone, row.progress.queriesTotal)}
-                        variant={progressVariant(row.status, row.progress.failed > 0)}
-                      />
-                    );
-                  },
-                },
-                {
-                  width: pixel(78),
-                  key: "records_added",
-                  header: "新增",
-                  renderCell: (row) => row.records_added.toLocaleString(),
-                },
-                {
-                  width: pixel(112),
-                  key: "duration",
-                  header: "采集用时",
-                  renderCell: (row) => row.collection_duration_sec != null
-                    ? formatDurationSec(row.collection_duration_sec)
-                    : durationBetween(row.started_at, row.finished_at),
-                },
-                {
-                  width: proportional(2, { minWidth: 200 }),
-                  key: "issue_summary",
-                  header: "问题摘要",
-                  renderCell: (row) => (
-                    <Text type="supporting" color={row.issue_summary ? "primary" : "secondary"}>
-                      {row.issue_summary ?? "—"}
-                    </Text>
-                  ),
-                },
-                {
-                  width: pixel(96),
-                  key: "actions",
-                  header: "操作",
-                  renderCell: (row) => <Button label="详情" variant="ghost" size="sm" onClick={() => openRun(row.id)} />,
-                },
-              ]}
-            />
-
-            <HStack justify="between" align="center" gap={2}>
-              <Text type="supporting" color="secondary">{`共 ${history?.total ?? 0} 个任务`}</Text>
-              <HStack gap={2} align="center">
-                <Button label="上一页" variant="ghost" size="sm" isDisabled={historyPage <= 1} onClick={() => setHistoryPage((page) => page - 1)} />
-                <Text type="supporting">{`${historyPage} / ${historyPages}`}</Text>
-                <Button label="下一页" variant="ghost" size="sm" isDisabled={historyPage >= historyPages} onClick={() => setHistoryPage((page) => page + 1)} />
+        <Layout
+          height="auto"
+          contentWidth={1240}
+          padding={2}
+          header={(
+            <LayoutHeader hasDivider paddingBlockEnd={4}>
+              <HStack justify="between" align="center" wrap="wrap" gap={3}>
+                <Heading level={1}>系统状态</Heading>
+                <HStack gap={3} align="center" wrap="wrap">
+                  <Text type="supporting" color="secondary" hasTabularNumbers>{clock(updatedAt)}</Text>
+                  <CheckboxInput label="自动刷新" value={autoRefresh} onChange={setAutoRefresh} />
+                  <Button label="刷新" variant="secondary" size="sm" onClick={() => setRefreshKey((key) => key + 1)} />
+                  <Button label="环境" variant="ghost" size="sm" onClick={() => setEnvironmentOpen(true)} />
+                </HStack>
               </HStack>
-            </HStack>
-          </VStack>
-        </>
-      ) : (
-        <>
-          <HStack justify="between" align="center" wrap="wrap" gap={3}>
-            <HStack gap={2} align="center" wrap="wrap">
-              <Button label="← 返回列表" variant="ghost" size="sm" onClick={backToList} />
-              <Heading level={1}>
-                {run ? `${time(run.started_at)} ${run.trigger === "manual" ? "手动任务" : "定时任务"}` : "任务详情"}
-              </Heading>
-              {run && partialScopeHint(run) ? <Text type="supporting" color="secondary">{partialScopeHint(run)}</Text> : null}
-            </HStack>
-            <HStack gap={2} align="center" wrap="wrap">
-              <Text type="supporting" color="secondary">{clock(updatedAt)}</Text>
-              <CheckboxInput label="自动刷新" value={autoRefresh} onChange={setAutoRefresh} />
-              <Button label="刷新" variant="secondary" size="sm" onClick={() => setRefreshKey((key) => key + 1)} />
-              {run && canResendEmail(run) ? (
-                <Button label="补发日报" variant="primary" size="sm" isDisabled={actionBusy} onClick={() => setResendId(run.id)} />
-              ) : null}
-              {run && canRecover ? (
-                <Button label="恢复" variant="primary" size="sm" isDisabled={actionBusy} onClick={() => { void action("requeue", run.id); }} />
-              ) : null}
-              {run && (isActive(run.status) || run.status === "failed") ? (
-                <Button label="取消" variant="ghost" size="sm" isDisabled={actionBusy} onClick={() => setCancelId(run.id)} />
-              ) : null}
-            </HStack>
-          </HStack>
+            </LayoutHeader>
+          )}
+          content={(
+            <LayoutContent padding={4} isScrollable={false}>
+              <VStack gap={4}>
+                {error ? <Banner status="error" title="刷新失败" description={error} /> : null}
+                {notice ? <Banner status="success" title={notice} isDismissable onDismiss={() => setNotice("")} /> : null}
+                {actionError ? <Banner status="error" title="操作失败" description={actionError} /> : null}
 
-          {notice ? <Banner status="success" title={notice} isDismissable onDismiss={() => setNotice("")} /> : null}
-          {actionError ? <Banner status="error" title="操作失败" description={actionError} /> : null}
-          {detailError ? <Banner status="error" title="任务读取失败" description={detailError} /> : null}
+                <HStack justify="between" align="center" gap={3} wrap="wrap">
+                  <Heading level={2}>任务列表</Heading>
+                  <Selector
+                    label="任务状态"
+                    isLabelHidden
+                    value={filter}
+                    onChange={(value) => { setFilter(value); setHistoryPage(1); }}
+                    options={[
+                      { value: "all", label: "全部状态" },
+                      { value: "active", label: "执行中" },
+                      { value: "attention", label: "需要关注" },
+                      { value: "completed", label: "已完成" },
+                      { value: "cancelled", label: "已取消" },
+                    ]}
+                  />
+                </HStack>
 
-          {!detail || !run ? (
-            <Text type="body" color="secondary">加载中…</Text>
-          ) : (
-            <VStack gap={5}>
-              <Grid columns={3} gap={4}>
-                <VStack gap={1}>
-                  <Text type="supporting" color="secondary">采集状态</Text>
-                  {runState(run)}
-                  <Text type="supporting" color="secondary">
-                    {`用时 ${run.collection_duration_sec != null ? formatDurationSec(run.collection_duration_sec) : durationBetween(run.started_at, run.finished_at)} · 来源完成 ${run.progress.done}/${run.batches_total}`}
-                  </Text>
-                </VStack>
-                <VStack gap={1}>
-                  <Text type="supporting" color="secondary">可投递新增</Text>
-                  <Text type="large" weight="semibold">{`${(detail.records.deliverable ?? run.records_added).toLocaleString()} 条`}</Text>
-                  <Text type="supporting" color="secondary">
-                    {aiIssues > 0 ? `AI 异常 ${aiIssues} 条` : "AI 处理正常"}
-                  </Text>
-                </VStack>
-                <VStack gap={1}>
-                  <Text type="supporting" color="secondary">日报邮件</Text>
-                  {emailState(run)}
-                  {run.email_failed_count > 0 ? (
-                    <Text type="supporting" color="secondary">{`累计失败 ${run.email_failed_count} 次`}</Text>
-                  ) : null}
-                </VStack>
-              </Grid>
-
-              {run.progress.queriesTotal > 0 || isActive(run.status) ? (
-                <ProgressBar
-                  label="真实进度"
-                  value={run.progress.queriesDone}
-                  max={Math.max(1, run.progress.queriesTotal)}
-                  hasValueLabel
-                  isIndeterminate={isActive(run.status) && run.progress.queriesTotal === 0}
-                  formatValueLabel={() => formatProgress(run.progress.queriesDone, run.progress.queriesTotal)}
-                  variant={progressVariant(run.status, hasBatchFailure)}
-                />
-              ) : null}
-
-              {run.email_error ? <Banner status="error" title="邮件发送失败" description={run.email_error} /> : null}
-              {detail.stallReason ? <Banner status="warning" title="任务超时" description={detail.stallReason} /> : null}
-
-              <VStack gap={2}>
-                <Heading level={2}>来源进度与耗时</Heading>
                 <Table
                   density="balanced"
                   idKey="id"
-                  data={batches}
+                  data={history?.runs ?? []}
                   columns={[
                     {
-                      width: pixel(120),
-                      key: "source",
-                      header: "来源",
-                      renderCell: (row) => SOURCE[row.source] ?? row.source,
-                    },
-                    {
-                      width: pixel(124),
-                      key: "state",
-                      header: "状态",
+                      width: pixel(152),
+                      key: "started_at",
+                      header: "开始",
                       renderCell: (row) => {
-                        const label = batchLabel(row);
-                        const variant = row.activity.stuckReason || row.status === "failed" ? "error"
-                          : row.status === "done" ? "success"
-                            : row.status === "cancelled" ? "neutral"
-                              : row.status === "queued" || row.phase === "pacing" ? "warning" : "accent";
+                        const hint = partialScopeHint(row);
                         return (
-                          <VStack gap={1}>
-                            <HStack gap={2} align="center">
-                              <StatusDot variant={variant} label={label} tooltip={row.diagnostic ?? row.error ?? row.activity.stuckReason ?? row.activity.label} />
-                              <Text type="body">{label}</Text>
-                            </HStack>
-                            {row.next_wake_at && row.status === "queued" ? (
-                              <Text type="supporting" color="secondary">{`唤醒 ${clock(row.next_wake_at)}`}</Text>
-                            ) : null}
+                          <VStack gap={0.5}>
+                            <Text type="body" hasTabularNumbers>{time(row.started_at)}</Text>
+                            {hint ? <Text type="supporting" color="secondary" maxLines={1}>{hint}</Text> : null}
                           </VStack>
                         );
                       },
                     },
+                    { width: pixel(108), key: "status", header: "采集", renderCell: runState },
+                    { width: pixel(114), key: "email", header: "邮件", renderCell: emailState },
                     {
-                      width: proportional(2, { minWidth: 190 }),
+                      width: proportional(2, { minWidth: 196 }),
                       key: "progress",
                       header: "真实进度",
                       renderCell: (row) => {
-                        if (row.queries_total <= 0) return <Text type="supporting" color="secondary">—</Text>;
-                        const extras = [
-                          row.checkpoint.parkedCount > 0 ? `搁置 ${row.checkpoint.parkedCount}` : "",
-                          row.checkpoint.pendingItems > 0 ? `页内待续 ${row.checkpoint.pendingItems}` : "",
-                        ].filter(Boolean).join(" · ");
+                        if (row.progress.queriesTotal <= 0 && !isActive(row.status)) {
+                          return <Text type="supporting" color="secondary">—</Text>;
+                        }
                         return (
-                          <VStack gap={1}>
-                            <ProgressBar
-                              label={`${SOURCE[row.source] ?? row.source} 进度`}
-                              isLabelHidden
-                              value={row.effective_queries_done}
-                              max={Math.max(1, row.queries_total)}
-                              hasValueLabel
-                              formatValueLabel={() => formatProgress(row.effective_queries_done, row.queries_total)}
-                              variant={progressVariant(row.status, Boolean(row.activity.stuckReason))}
-                            />
-                            {extras ? <Text type="supporting" color="secondary">{extras}</Text> : null}
-                          </VStack>
+                          <ProgressBar
+                            label="检索进度"
+                            isLabelHidden
+                            value={row.progress.queriesDone}
+                            max={Math.max(1, row.progress.queriesTotal)}
+                            hasValueLabel
+                            isIndeterminate={isActive(row.status) && row.progress.queriesTotal === 0}
+                            formatValueLabel={() => formatProgress(row.progress.queriesDone, row.progress.queriesTotal)}
+                            variant={progressVariant(row.status, row.progress.failed > 0)}
+                          />
                         );
                       },
+                    },
+                    {
+                      width: pixel(76),
+                      key: "records_added",
+                      header: "新增",
+                      renderCell: (row) => <Text type="body" hasTabularNumbers>{row.records_added.toLocaleString()}</Text>,
+                    },
+                    {
+                      width: pixel(112),
+                      key: "duration",
+                      header: "采集用时",
+                      renderCell: (row) => (
+                        <Text type="body" hasTabularNumbers>
+                          {row.collection_duration_sec != null
+                            ? formatDurationSec(row.collection_duration_sec)
+                            : durationBetween(row.started_at, row.finished_at)}
+                        </Text>
+                      ),
                     },
                     {
                       width: proportional(2, { minWidth: 200 }),
-                      key: "timing",
-                      header: "耗时 / 等待",
-                      renderCell: (row) => {
-                        const waitLine = compactWaitLine(row);
-                        return (
-                          <VStack gap={1}>
-                            <Text type="body">{formatDurationSec(row.duration_sec)}</Text>
-                            {waitLine ? <Text type="supporting" color="secondary">{waitLine}</Text> : null}
-                          </VStack>
-                        );
-                      },
+                      key: "issue_summary",
+                      header: "问题摘要",
+                      renderCell: (row) => (
+                        <Text type="supporting" color={row.issue_summary ? "primary" : "secondary"} maxLines={1}>
+                          {row.issue_summary ?? "—"}
+                        </Text>
+                      ),
                     },
                     {
-                      width: proportional(3, { minWidth: 240 }),
-                      key: "diagnostic",
-                      header: "产出与诊断",
-                      renderCell: (row) => {
-                        const head = `+${row.items_added.toLocaleString()} 条${(row.incomplete_queries ?? 0) > 0 ? ` · ${row.incomplete_queries} 条未满页` : ""}`;
-                        return (
-                          <VStack gap={1}>
-                            <Text type="body">{head}</Text>
-                            {row.diagnostic ? <Text type="supporting" color="secondary">{row.diagnostic}</Text> : null}
-                          </VStack>
-                        );
-                      },
+                      width: pixel(96),
+                      key: "actions",
+                      header: "操作",
+                      renderCell: (row) => <Button label="详情" variant="ghost" size="sm" onClick={() => openRun(row.id)} />,
                     },
                   ]}
                 />
+
+                <HStack justify="between" align="center" gap={2}>
+                  <Text type="supporting" color="secondary" hasTabularNumbers>{`共 ${history?.total ?? 0} 个任务`}</Text>
+                  <HStack gap={2} align="center">
+                    <Button label="上一页" variant="ghost" size="sm" isDisabled={historyPage <= 1} onClick={() => setHistoryPage((page) => page - 1)} />
+                    <Text type="supporting" hasTabularNumbers>{`${historyPage} / ${historyPages}`}</Text>
+                    <Button label="下一页" variant="ghost" size="sm" isDisabled={historyPage >= historyPages} onClick={() => setHistoryPage((page) => page + 1)} />
+                  </HStack>
+                </HStack>
               </VStack>
-
-              <Divider />
-
-              <VStack gap={3}>
-                <TabList value={detailTab} onChange={setDetailTab} role="tablist" hasDivider>
-                  <Tab value="events" label="执行记录" panelId="run-events-panel" />
-                  <Tab value="issues" label={aiIssues > 0 ? `AI 异常 (${aiIssues})` : "AI 异常"} panelId="run-issues-panel" />
-                  <Tab value="meta" label="任务信息" panelId="run-meta-panel" />
-                </TabList>
-
-                {detailTab === "events" ? (
-                  <VStack gap={3} id="run-events-panel" role="tabpanel" aria-label="执行记录">
-                    <HStack justify="between" align="center" gap={2} wrap="wrap">
-                      <Selector
-                        label="来源筛选"
-                        isLabelHidden
-                        value={eventSource}
-                        onChange={(value) => { setEventSource(value); setEventCursor(null); setEventTrail([]); }}
-                        options={[
-                          { value: "all", label: "全部来源" },
-                          { value: "x", label: "X" },
-                          { value: "google_news", label: "Google News" },
-                          { value: "gdelt", label: "GDELT" },
-                          { value: "run", label: "仅任务事件" },
-                        ]}
-                      />
-                      <HStack gap={2}>
-                        <Button label="较新" variant="secondary" size="sm" isDisabled={eventTrail.length === 0} onClick={() => { const trail = [...eventTrail]; setEventCursor(trail.pop() ?? null); setEventTrail(trail); }} />
-                        <Button label="更早" variant="secondary" size="sm" isDisabled={!eventPage?.nextBefore} onClick={() => { setEventTrail([...eventTrail, eventCursor]); setEventCursor(eventPage!.nextBefore); }} />
-                        {eventCursor !== null ? <Button label="最新" variant="ghost" size="sm" onClick={() => { setEventCursor(null); setEventTrail([]); }} /> : null}
-                      </HStack>
-                    </HStack>
-                    {eventPage === null ? (
-                      <Text type="body" color="secondary">加载中…</Text>
-                    ) : eventPage.events.length === 0 ? (
-                      <Text type="body" color="secondary">暂无执行记录</Text>
-                    ) : (
-                      <Table
-                        density="compact"
-                        idKey="id"
-                        data={eventPage.events}
-                        columns={[
-                          { width: pixel(96), key: "created_at", header: "时间", renderCell: (row) => clock(row.created_at) },
-                          { width: pixel(110), key: "source", header: "来源", renderCell: (row) => SOURCE[row.source ?? ""] ?? "任务" },
-                          { width: pixel(116), key: "type", header: "步骤", renderCell: (row) => EVENTS[row.type] ?? row.type },
-                          { width: proportional(2, { minWidth: 160 }), key: "terms", header: "查询", renderCell: (row) => row.details.terms?.join(" / ") || "—" },
-                          { width: proportional(3, { minWidth: 240 }), key: "result", header: "结果", renderCell: eventSummary },
-                        ]}
-                      />
-                    )}
-                  </VStack>
-                ) : null}
-
-                {detailTab === "issues" ? (
-                  <VStack gap={3} id="run-issues-panel" role="tabpanel" aria-label="AI 异常">
-                    {detail.issues.length === 0 ? (
-                      <Text type="body" color="secondary">本次任务没有 AI 翻译或评分异常</Text>
-                    ) : (
-                      <Table
-                        density="compact"
-                        idKey="id"
-                        data={detail.issues}
-                        columns={[
-                          { width: pixel(110), key: "source", header: "来源", renderCell: (row) => SOURCE[row.source] ?? row.source },
-                          { width: proportional(1, { minWidth: 160 }), key: "matched_target", header: "目标" },
-                          { width: proportional(2, { minWidth: 180 }), key: "translation_error", header: "翻译", renderCell: (row) => row.translation_error || "—" },
-                          { width: proportional(2, { minWidth: 180 }), key: "relevance_error", header: "评分", renderCell: (row) => row.relevance_error || "—" },
-                        ]}
-                      />
-                    )}
-                  </VStack>
-                ) : null}
-
-                {detailTab === "meta" ? (
-                  <VStack gap={3} id="run-meta-panel" role="tabpanel" aria-label="任务信息">
-                    <Table
-                      density="compact"
-                      idKey="key"
-                      data={metaRows}
-                      columns={[
-                        { width: pixel(180), key: "key", header: "项目" },
-                        { width: proportional(3, { minWidth: 240 }), key: "value", header: "值" },
-                      ]}
-                    />
-                  </VStack>
-                ) : null}
-              </VStack>
-            </VStack>
+            </LayoutContent>
           )}
-        </>
+        />
+      ) : (
+        <Layout
+          height="auto"
+          contentWidth={1280}
+          padding={2}
+          header={(
+            <LayoutHeader hasDivider paddingBlockEnd={4}>
+              <HStack justify="between" align="center" wrap="wrap" gap={3}>
+                <HStack gap={3} align="center" wrap="wrap">
+                  <Button label="← 返回列表" variant="ghost" size="sm" onClick={backToList} />
+                  <Heading level={1}>
+                    {run ? `${time(run.started_at)} ${run.trigger === "manual" ? "手动任务" : "定时任务"}` : "任务详情"}
+                  </Heading>
+                  {run ? runState(run) : null}
+                </HStack>
+                <HStack gap={2} align="center" wrap="wrap">
+                  <Text type="supporting" color="secondary" hasTabularNumbers>{clock(updatedAt)}</Text>
+                  <CheckboxInput label="自动刷新" value={autoRefresh} onChange={setAutoRefresh} />
+                  <Button label="刷新" variant="secondary" size="sm" onClick={() => setRefreshKey((key) => key + 1)} />
+                  {isNarrow && detail ? (
+                    <Button label="任务信息" variant="secondary" size="sm" onClick={() => setPropertiesOpen(true)} />
+                  ) : null}
+                  {run && canResendEmail(run) ? (
+                    <Button label="补发日报" variant="primary" size="sm" isDisabled={actionBusy} onClick={() => setResendId(run.id)} />
+                  ) : null}
+                  {run && canRecover ? (
+                    <Button label="恢复" variant="primary" size="sm" isDisabled={actionBusy} onClick={() => { void action("requeue", run.id); }} />
+                  ) : null}
+                  {run && (isActive(run.status) || run.status === "failed") ? (
+                    <Button label="取消" variant="ghost" size="sm" isDisabled={actionBusy} onClick={() => setCancelId(run.id)} />
+                  ) : null}
+                </HStack>
+              </HStack>
+            </LayoutHeader>
+          )}
+          content={(
+            <LayoutContent padding={5} isScrollable={false}>
+              <VStack gap={5}>
+                {notice ? <Banner status="success" title={notice} isDismissable onDismiss={() => setNotice("")} /> : null}
+                {actionError ? <Banner status="error" title="操作失败" description={actionError} /> : null}
+                {detailError ? <Banner status="error" title="任务读取失败" description={detailError} /> : null}
+
+                {!detail || !run ? (
+                  <Text type="body" color="secondary">加载中…</Text>
+                ) : (
+                  <>
+                    {run.email_error ? <Banner status="error" title="邮件发送失败" description={run.email_error} /> : null}
+                    {detail.stallReason ? <Banner status="warning" title="任务超时" description={detail.stallReason} /> : null}
+
+                    <VStack gap={3}>
+                      <HStack justify="between" align="center" gap={2} wrap="wrap">
+                        <Heading level={2}>采集来源</Heading>
+                        {run.progress.queriesTotal > 0 ? (
+                          <Text type="supporting" color="secondary" hasTabularNumbers>
+                            {`总进度 ${formatProgress(run.progress.queriesDone, run.progress.queriesTotal)}`}
+                          </Text>
+                        ) : null}
+                      </HStack>
+
+                      {run.progress.queriesTotal > 0 || isActive(run.status) ? (
+                        <ProgressBar
+                          label="整体真实进度"
+                          isLabelHidden
+                          value={run.progress.queriesDone}
+                          max={Math.max(1, run.progress.queriesTotal)}
+                          isIndeterminate={isActive(run.status) && run.progress.queriesTotal === 0}
+                          variant={progressVariant(run.status, hasBatchFailure)}
+                        />
+                      ) : null}
+
+                      <VStack gap={3}>
+                        {batches.map((batch) => {
+                          const label = batchLabel(batch);
+                          const variant = batchVariant(batch);
+                          const isBroken = batch.status === "failed" || Boolean(batch.activity.stuckReason);
+                          const waitLine = compactWaitLine(batch);
+                          const extras = [
+                            batch.checkpoint.parkedCount > 0 ? `搁置 ${batch.checkpoint.parkedCount}` : "",
+                            batch.checkpoint.pendingItems > 0 ? `页内待续 ${batch.checkpoint.pendingItems}` : "",
+                            batch.next_wake_at && batch.status === "queued" ? `下次唤醒 ${clock(batch.next_wake_at)}` : "",
+                          ].filter(Boolean).join(" · ");
+                          return (
+                            <Card key={batch.id} padding={4} variant={isBroken ? "muted" : "default"}>
+                              <VStack gap={3}>
+                                <HStack justify="between" align="center" gap={3} wrap="wrap">
+                                  <HStack gap={3} align="center">
+                                    <Heading level={3}>{SOURCE[batch.source] ?? batch.source}</Heading>
+                                    <HStack gap={1.5} align="center">
+                                      <StatusDot variant={variant} label={label} />
+                                      <Text type="supporting" color="primary">{label}</Text>
+                                    </HStack>
+                                  </HStack>
+                                  <HStack gap={3} align="center">
+                                    {(batch.incomplete_queries ?? 0) > 0 ? (
+                                      <Text type="supporting" color="secondary">{`${batch.incomplete_queries} 条未满页`}</Text>
+                                    ) : null}
+                                    <Text type="body" weight="semibold" hasTabularNumbers>{`+${batch.items_added.toLocaleString()} 条`}</Text>
+                                  </HStack>
+                                </HStack>
+
+                                {batch.queries_total > 0 ? (
+                                  <ProgressBar
+                                    label={`${SOURCE[batch.source] ?? batch.source} 真实进度`}
+                                    isLabelHidden
+                                    value={batch.effective_queries_done}
+                                    max={Math.max(1, batch.queries_total)}
+                                    hasValueLabel
+                                    formatValueLabel={() => formatProgress(batch.effective_queries_done, batch.queries_total)}
+                                    variant={progressVariant(batch.status, Boolean(batch.activity.stuckReason))}
+                                  />
+                                ) : null}
+
+                                <HStack justify="between" align="center" gap={3} wrap="wrap">
+                                  <Text type="supporting" color="secondary" hasTabularNumbers>
+                                    {[
+                                      `耗时 ${formatDurationSec(batch.duration_sec)}`,
+                                      waitLine ?? "",
+                                      extras,
+                                    ].filter(Boolean).join(" · ")}
+                                  </Text>
+                                </HStack>
+
+                                {batch.diagnostic ? (
+                                  <>
+                                    <Divider />
+                                    <HStack gap={2} align="center">
+                                      <Icon icon="warning" color={isBroken ? "error" : "warning"} size="sm" />
+                                      <Text type="supporting" color="primary">{batch.diagnostic}</Text>
+                                    </HStack>
+                                  </>
+                                ) : null}
+                              </VStack>
+                            </Card>
+                          );
+                        })}
+                      </VStack>
+                    </VStack>
+
+                    <Divider />
+
+                    <VStack gap={3}>
+                      <HStack justify="between" align="center" gap={3} wrap="wrap">
+                        <TabList value={detailTab} onChange={setDetailTab} role="tablist">
+                          <Tab value="events" label="执行记录" panelId="run-events-panel" />
+                          <Tab value="issues" label={aiIssues > 0 ? `AI 异常 (${aiIssues})` : "AI 异常"} panelId="run-issues-panel" />
+                        </TabList>
+                        {detailTab === "events" ? (
+                          <HStack gap={2} align="center" wrap="wrap">
+                            <Selector
+                              label="事件级别"
+                              isLabelHidden
+                              value={eventLevel}
+                              onChange={(value) => { setEventLevel(value === "all" ? "all" : "key"); setEventCursor(null); setEventTrail([]); }}
+                              options={[
+                                { value: "key", label: "仅关键事件" },
+                                { value: "all", label: "全部事件" },
+                              ]}
+                            />
+                            <Selector
+                              label="来源筛选"
+                              isLabelHidden
+                              value={eventSource}
+                              onChange={(value) => { setEventSource(value); setEventCursor(null); setEventTrail([]); }}
+                              options={[
+                                { value: "all", label: "全部来源" },
+                                { value: "x", label: "X" },
+                                { value: "google_news", label: "Google News" },
+                                { value: "gdelt", label: "GDELT" },
+                                { value: "run", label: "仅任务事件" },
+                              ]}
+                            />
+                          </HStack>
+                        ) : null}
+                      </HStack>
+
+                      {detailTab === "events" ? (
+                        <VStack gap={3} id="run-events-panel" role="tabpanel" aria-label="执行记录">
+                          {eventPage === null ? (
+                            <Text type="body" color="secondary">加载中…</Text>
+                          ) : eventPage.events.length === 0 ? (
+                            <Text type="body" color="secondary">
+                              {eventLevel === "key" ? "暂无关键事件，可切换到「全部事件」查看原始请求" : "暂无执行记录"}
+                            </Text>
+                          ) : (
+                            <Table
+                              density="compact"
+                              idKey="id"
+                              data={eventPage.events}
+                              columns={[
+                                { width: pixel(86), key: "created_at", header: "时间", renderCell: (row) => <Text type="supporting" color="secondary" hasTabularNumbers>{clock(row.created_at)}</Text> },
+                                { width: pixel(104), key: "source", header: "来源", renderCell: (row) => SOURCE[row.source ?? ""] ?? "任务" },
+                                { width: pixel(104), key: "type", header: "步骤", renderCell: (row) => EVENTS[row.type] ?? row.type },
+                                { width: proportional(1, { minWidth: 130 }), key: "terms", header: "关键词", renderCell: (row) => <Text type="supporting" color="secondary" maxLines={1}>{row.details.terms?.join(" / ") || "—"}</Text> },
+                                { width: proportional(3, { minWidth: 220 }), key: "result", header: "详情", renderCell: (row) => <Text type="supporting" color="primary" maxLines={1}>{eventSummary(row)}</Text> },
+                              ]}
+                            />
+                          )}
+                          <HStack justify="end" gap={2}>
+                            <Button label="较新" variant="secondary" size="sm" isDisabled={eventTrail.length === 0} onClick={() => { const trail = [...eventTrail]; setEventCursor(trail.pop() ?? null); setEventTrail(trail); }} />
+                            <Button label="更早" variant="secondary" size="sm" isDisabled={!eventPage?.nextBefore} onClick={() => { setEventTrail([...eventTrail, eventCursor]); setEventCursor(eventPage!.nextBefore); }} />
+                            {eventCursor !== null ? <Button label="最新" variant="ghost" size="sm" onClick={() => { setEventCursor(null); setEventTrail([]); }} /> : null}
+                          </HStack>
+                        </VStack>
+                      ) : null}
+
+                      {detailTab === "issues" ? (
+                        <VStack gap={3} id="run-issues-panel" role="tabpanel" aria-label="AI 异常">
+                          {detail.issues.length === 0 ? (
+                            <Text type="body" color="secondary">本次任务没有 AI 翻译或评分异常</Text>
+                          ) : (
+                            <Table
+                              density="compact"
+                              idKey="id"
+                              data={detail.issues}
+                              columns={[
+                                { width: pixel(104), key: "source", header: "来源", renderCell: (row) => SOURCE[row.source] ?? row.source },
+                                { width: proportional(2, { minWidth: 160 }), key: "matched_target", header: "目标", renderCell: (row) => <Text type="body" maxLines={1}>{row.matched_target}</Text> },
+                                { width: proportional(2, { minWidth: 160 }), key: "translation_error", header: "翻译", renderCell: (row) => row.translation_error || "—" },
+                                { width: proportional(2, { minWidth: 160 }), key: "relevance_error", header: "评分", renderCell: (row) => row.relevance_error || "—" },
+                              ]}
+                            />
+                          )}
+                        </VStack>
+                      ) : null}
+                    </VStack>
+                  </>
+                )}
+              </VStack>
+            </LayoutContent>
+          )}
+          end={!isNarrow && detail ? (
+            <LayoutPanel width={320} padding={5} isScrollable={false} role="complementary" hasDivider>
+              <RunPropertiesRail detail={detail} zone={zone} />
+            </LayoutPanel>
+          ) : undefined}
+        />
       )}
+
+      <Dialog isOpen={isNarrow && propertiesOpen} purpose="info" onOpenChange={setPropertiesOpen} width="90%">
+        <VStack gap={4}>
+          <DialogHeader title="任务信息" onOpenChange={setPropertiesOpen} />
+          {detail ? <RunPropertiesRail detail={detail} zone={zone} /> : null}
+        </VStack>
+      </Dialog>
 
       <Dialog isOpen={environmentOpen} purpose="info" onOpenChange={setEnvironmentOpen} width="90%">
         <VStack gap={4}>
@@ -952,6 +1042,6 @@ export function StatusPage() {
           </HStack>
         </VStack>
       </Dialog>
-    </VStack>
+    </>
   );
 }

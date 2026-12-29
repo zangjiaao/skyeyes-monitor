@@ -1441,6 +1441,10 @@ export function createApp(): Hono<{ Bindings: Env; Variables: AppVars }> {
     if (!["all", "x", "google_news", "gdelt", "run"].includes(sourceFilter)) {
       return c.json({ error: "来源筛选无效" }, 400);
     }
+    const level = c.req.query("level") ?? "all";
+    if (!["all", "key"].includes(level)) {
+      return c.json({ error: "事件级别无效" }, 400);
+    }
     const clauses = ["run_id = ?"];
     const binds: Array<string | number> = [runId];
     if (before !== null) {
@@ -1452,6 +1456,9 @@ export function createApp(): Hono<{ Bindings: Env; Variables: AppVars }> {
     } else if (sourceFilter !== "all") {
       clauses.push("source = ?");
       binds.push(sourceFilter);
+    }
+    if (level === "key") {
+      clauses.push("type NOT IN ('batch started', 'source query request', 'source query response', 'source query result', 'source query wait')");
     }
     const rows = await c.env.DB.prepare(
       `SELECT * FROM run_events WHERE ${clauses.join(" AND ")} ORDER BY id DESC LIMIT 51`,

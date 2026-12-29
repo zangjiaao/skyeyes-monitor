@@ -268,7 +268,17 @@ describe("任务执行记录", () => {
     expect(xEvents.events.map((e: any) => e.type)).toEqual(["batch retry"]);
     const runEvents = await (await h.app.request(`/api/runs/${runId}/events?source=run`, {}, h.env, h.ctx)).json() as any;
     expect(runEvents.events.map((e: any) => e.type)).toEqual(["run finalized"]);
+    h.sqlite.prepare(
+      `INSERT INTO run_events (run_id, batch_id, source, type, details_json, created_at) VALUES
+        (?, 'b-x', 'x', 'source query request', '{}', '2026-12-28T04:55:01.000Z'),
+        (?, 'b-x', 'x', 'source query response', '{"status":503}', '2026-12-28T04:55:02.000Z')`,
+    ).run(runId, runId);
+    const keyEvents = await (await h.app.request(`/api/runs/${runId}/events?level=key`, {}, h.env, h.ctx)).json() as any;
+    expect(keyEvents.events.map((e: any) => e.type)).not.toContain("source query request");
+    expect(keyEvents.events.map((e: any) => e.type)).not.toContain("source query response");
+    expect(keyEvents.events.map((e: any) => e.type)).toContain("batch retry");
     expect((await h.app.request(`/api/runs/${runId}/events?source=bad`, {}, h.env, h.ctx)).status).toBe(400);
+    expect((await h.app.request(`/api/runs/${runId}/events?level=bad`, {}, h.env, h.ctx)).status).toBe(400);
     h.sqlite.close();
   });
 });
