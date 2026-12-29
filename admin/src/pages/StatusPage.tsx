@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import * as stylex from "@stylexjs/stylex";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
@@ -46,6 +47,12 @@ const REASONS: Record<string, string> = {
   "rule:retweet": "转发", "rule:ad": "广告", "rule:followers": "粉丝不足", "rule:account_age": "新号",
   missing_attribution: "无归属", record_error: "处理异常",
 };
+
+const styles = stylex.create({
+  inlineProgress: {
+    width: "7rem",
+  },
+});
 
 const isActive = (status: string) => ["running", "partial", "finalizing"].includes(status);
 const canResendEmail = (run: Run) => !isActive(run.status) && run.email_status !== "sent";
@@ -372,6 +379,11 @@ function RunPropertiesRail({
     <VStack gap={5}>
       <MetadataList title="任务概览" label={{ position: "start", width: 84 }}>
         <MetadataListItem label="采集状态">{runState(run)}</MetadataListItem>
+        {run.progress.queriesTotal > 0 ? (
+          <MetadataListItem label="真实进度">
+            <Text type="body" hasTabularNumbers>{formatProgress(run.progress.queriesDone, run.progress.queriesTotal)}</Text>
+          </MetadataListItem>
+        ) : null}
         <MetadataListItem label="采集用时">
           <Text type="body" hasTabularNumbers>{collectionDur}</Text>
         </MetadataListItem>
@@ -596,7 +608,6 @@ export function StatusPage() {
 
   const run = detail?.run ?? null;
   const batches = detail?.batches ?? [];
-  const hasBatchFailure = batches.some((item) => item.status === "failed" || Boolean(item.activity.stuckReason));
   const aiIssues = (detail?.records.translationFailed ?? 0) + (detail?.records.relevanceFailed ?? 0);
   const canRecover = Boolean(
     run && ["running", "partial", "failed"].includes(run.status) && batches.some((batch) =>
@@ -802,17 +813,6 @@ export function StatusPage() {
                         ) : null}
                       </HStack>
 
-                      {run.progress.queriesTotal > 0 || isActive(run.status) ? (
-                        <ProgressBar
-                          label="整体真实进度"
-                          isLabelHidden
-                          value={run.progress.queriesDone}
-                          max={Math.max(1, run.progress.queriesTotal)}
-                          isIndeterminate={isActive(run.status) && run.progress.queriesTotal === 0}
-                          variant={progressVariant(run.status, hasBatchFailure)}
-                        />
-                      ) : null}
-
                       <VStack gap={3}>
                         {batches.map((batch) => {
                           const label = batchLabel(batch);
@@ -823,10 +823,11 @@ export function StatusPage() {
                             batch.checkpoint.parkedCount > 0 ? `搁置 ${batch.checkpoint.parkedCount}` : "",
                             batch.checkpoint.pendingItems > 0 ? `页内待续 ${batch.checkpoint.pendingItems}` : "",
                             batch.next_wake_at && batch.status === "queued" ? `下次唤醒 ${clock(batch.next_wake_at)}` : "",
+                            (batch.incomplete_queries ?? 0) > 0 ? `${batch.incomplete_queries} 条未满页` : "",
                           ].filter(Boolean).join(" · ");
                           return (
                             <Card key={batch.id} padding={4} variant={isBroken ? "muted" : "default"}>
-                              <VStack gap={3}>
+                              <VStack gap={2}>
                                 <HStack justify="between" align="center" gap={3} wrap="wrap">
                                   <HStack gap={3} align="center">
                                     <Heading level={3}>{SOURCE[batch.source] ?? batch.source}</Heading>
@@ -835,35 +836,33 @@ export function StatusPage() {
                                       <Text type="supporting" color="primary">{label}</Text>
                                     </HStack>
                                   </HStack>
-                                  <HStack gap={3} align="center">
-                                    {(batch.incomplete_queries ?? 0) > 0 ? (
-                                      <Text type="supporting" color="secondary">{`${batch.incomplete_queries} 条未满页`}</Text>
+                                  <HStack gap={3} align="center" wrap="wrap">
+                                    {batch.queries_total > 0 ? (
+                                      <HStack gap={2} align="center">
+                                        <ProgressBar
+                                          label={`${SOURCE[batch.source] ?? batch.source} 真实进度`}
+                                          isLabelHidden
+                                          value={batch.effective_queries_done}
+                                          max={Math.max(1, batch.queries_total)}
+                                          variant={progressVariant(batch.status, Boolean(batch.activity.stuckReason))}
+                                          xstyle={styles.inlineProgress}
+                                        />
+                                        <Text type="supporting" color="secondary" hasTabularNumbers>
+                                          {formatProgress(batch.effective_queries_done, batch.queries_total)}
+                                        </Text>
+                                      </HStack>
                                     ) : null}
                                     <Text type="body" weight="semibold" hasTabularNumbers>{`+${batch.items_added.toLocaleString()} 条`}</Text>
                                   </HStack>
                                 </HStack>
 
-                                {batch.queries_total > 0 ? (
-                                  <ProgressBar
-                                    label={`${SOURCE[batch.source] ?? batch.source} 真实进度`}
-                                    isLabelHidden
-                                    value={batch.effective_queries_done}
-                                    max={Math.max(1, batch.queries_total)}
-                                    hasValueLabel
-                                    formatValueLabel={() => formatProgress(batch.effective_queries_done, batch.queries_total)}
-                                    variant={progressVariant(batch.status, Boolean(batch.activity.stuckReason))}
-                                  />
-                                ) : null}
-
-                                <HStack justify="between" align="center" gap={3} wrap="wrap">
-                                  <Text type="supporting" color="secondary" hasTabularNumbers>
-                                    {[
-                                      `耗时 ${formatDurationSec(batch.duration_sec)}`,
-                                      waitLine ?? "",
-                                      extras,
-                                    ].filter(Boolean).join(" · ")}
-                                  </Text>
-                                </HStack>
+                                <Text type="supporting" color="secondary" hasTabularNumbers>
+                                  {[
+                                    `耗时 ${formatDurationSec(batch.duration_sec)}`,
+                                    waitLine ?? "",
+                                    extras,
+                                  ].filter(Boolean).join(" · ")}
+                                </Text>
 
                                 {batch.diagnostic ? (
                                   <>
