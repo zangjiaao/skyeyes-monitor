@@ -649,85 +649,87 @@ export function StatusPage() {
                   />
                 </HStack>
 
-                <Table
-                  density="balanced"
-                  idKey="id"
-                  data={history?.runs ?? []}
-                  columns={[
-                    {
-                      width: pixel(152),
-                      key: "started_at",
-                      header: "开始",
-                      renderCell: (row) => {
-                        const hint = partialScopeHint(row);
-                        return (
-                          <VStack gap={0.5}>
-                            <Text type="body" hasTabularNumbers>{time(row.started_at)}</Text>
-                            {hint ? <Text type="supporting" color="secondary" maxLines={1}>{hint}</Text> : null}
-                          </VStack>
-                        );
+                <Card padding={0}>
+                  <Table
+                    density="balanced"
+                    idKey="id"
+                    data={history?.runs ?? []}
+                    columns={[
+                      {
+                        width: pixel(152),
+                        key: "started_at",
+                        header: "开始",
+                        renderCell: (row) => {
+                          const hint = partialScopeHint(row);
+                          return (
+                            <VStack gap={0.5}>
+                              <Text type="body" hasTabularNumbers>{time(row.started_at)}</Text>
+                              {hint ? <Text type="supporting" color="secondary" maxLines={1}>{hint}</Text> : null}
+                            </VStack>
+                          );
+                        },
                       },
-                    },
-                    { width: pixel(108), key: "status", header: "采集", renderCell: runState },
-                    { width: pixel(114), key: "email", header: "邮件", renderCell: emailState },
-                    {
-                      width: proportional(2, { minWidth: 196 }),
-                      key: "progress",
-                      header: "真实进度",
-                      renderCell: (row) => {
-                        if (row.progress.queriesTotal <= 0 && !isActive(row.status)) {
-                          return <Text type="supporting" color="secondary">—</Text>;
-                        }
-                        return (
-                          <ProgressBar
-                            label="检索进度"
-                            isLabelHidden
-                            value={row.progress.queriesDone}
-                            max={Math.max(1, row.progress.queriesTotal)}
-                            hasValueLabel
-                            isIndeterminate={isActive(row.status) && row.progress.queriesTotal === 0}
-                            formatValueLabel={() => formatProgress(row.progress.queriesDone, row.progress.queriesTotal)}
-                            variant={progressVariant(row.status, row.progress.failed > 0)}
-                          />
-                        );
+                      { width: pixel(108), key: "status", header: "采集", renderCell: runState },
+                      { width: pixel(114), key: "email", header: "邮件", renderCell: emailState },
+                      {
+                        width: proportional(2, { minWidth: 196 }),
+                        key: "progress",
+                        header: "真实进度",
+                        renderCell: (row) => {
+                          if (row.progress.queriesTotal <= 0 && !isActive(row.status)) {
+                            return <Text type="supporting" color="secondary">—</Text>;
+                          }
+                          return (
+                            <ProgressBar
+                              label="检索进度"
+                              isLabelHidden
+                              value={row.progress.queriesDone}
+                              max={Math.max(1, row.progress.queriesTotal)}
+                              hasValueLabel
+                              isIndeterminate={isActive(row.status) && row.progress.queriesTotal === 0}
+                              formatValueLabel={() => formatProgress(row.progress.queriesDone, row.progress.queriesTotal)}
+                              variant={progressVariant(row.status, row.progress.failed > 0)}
+                            />
+                          );
+                        },
                       },
-                    },
-                    {
-                      width: pixel(76),
-                      key: "records_added",
-                      header: "新增",
-                      renderCell: (row) => <Text type="body" hasTabularNumbers>{row.records_added.toLocaleString()}</Text>,
-                    },
-                    {
-                      width: pixel(112),
-                      key: "duration",
-                      header: "采集用时",
-                      renderCell: (row) => (
-                        <Text type="body" hasTabularNumbers>
-                          {row.collection_duration_sec != null
-                            ? formatDurationSec(row.collection_duration_sec)
-                            : durationBetween(row.started_at, row.finished_at)}
-                        </Text>
-                      ),
-                    },
-                    {
-                      width: proportional(2, { minWidth: 200 }),
-                      key: "issue_summary",
-                      header: "问题摘要",
-                      renderCell: (row) => (
-                        <Text type="supporting" color={row.issue_summary ? "primary" : "secondary"} maxLines={1}>
-                          {row.issue_summary ?? "—"}
-                        </Text>
-                      ),
-                    },
-                    {
-                      width: pixel(96),
-                      key: "actions",
-                      header: "操作",
-                      renderCell: (row) => <Button label="详情" variant="ghost" size="sm" onClick={() => openRun(row.id)} />,
-                    },
-                  ]}
-                />
+                      {
+                        width: pixel(76),
+                        key: "records_added",
+                        header: "新增",
+                        renderCell: (row) => <Text type="body" hasTabularNumbers>{row.records_added.toLocaleString()}</Text>,
+                      },
+                      {
+                        width: pixel(112),
+                        key: "duration",
+                        header: "采集用时",
+                        renderCell: (row) => (
+                          <Text type="body" hasTabularNumbers>
+                            {row.collection_duration_sec != null
+                              ? formatDurationSec(row.collection_duration_sec)
+                              : durationBetween(row.started_at, row.finished_at)}
+                          </Text>
+                        ),
+                      },
+                      {
+                        width: proportional(2, { minWidth: 200 }),
+                        key: "issue_summary",
+                        header: "问题摘要",
+                        renderCell: (row) => (
+                          <Text type="supporting" color={row.issue_summary ? "primary" : "secondary"} maxLines={1}>
+                            {row.issue_summary ?? "—"}
+                          </Text>
+                        ),
+                      },
+                      {
+                        width: pixel(96),
+                        key: "actions",
+                        header: "操作",
+                        renderCell: (row) => <Button label="详情" variant="ghost" size="sm" onClick={() => openRun(row.id)} />,
+                      },
+                    ]}
+                  />
+                </Card>
 
                 <HStack justify="between" align="center" gap={2}>
                   <Text type="supporting" color="secondary" hasTabularNumbers>{`共 ${history?.total ?? 0} 个任务`}</Text>
@@ -925,18 +927,20 @@ export function StatusPage() {
                               {eventLevel === "key" ? "暂无关键事件，可切换到「全部事件」查看原始请求" : "暂无执行记录"}
                             </Text>
                           ) : (
-                            <Table
-                              density="compact"
-                              idKey="id"
-                              data={eventPage.events}
-                              columns={[
-                                { width: pixel(86), key: "created_at", header: "时间", renderCell: (row) => <Text type="supporting" color="secondary" hasTabularNumbers>{clock(row.created_at)}</Text> },
-                                { width: pixel(104), key: "source", header: "来源", renderCell: (row) => SOURCE[row.source ?? ""] ?? "任务" },
-                                { width: pixel(104), key: "type", header: "步骤", renderCell: (row) => EVENTS[row.type] ?? row.type },
-                                { width: proportional(1, { minWidth: 130 }), key: "terms", header: "关键词", renderCell: (row) => <Text type="supporting" color="secondary" maxLines={1}>{row.details.terms?.join(" / ") || "—"}</Text> },
-                                { width: proportional(3, { minWidth: 220 }), key: "result", header: "详情", renderCell: (row) => <Text type="supporting" color="primary" maxLines={1}>{eventSummary(row)}</Text> },
-                              ]}
-                            />
+                            <Card padding={0}>
+                              <Table
+                                density="compact"
+                                idKey="id"
+                                data={eventPage.events}
+                                columns={[
+                                  { width: pixel(86), key: "created_at", header: "时间", renderCell: (row) => <Text type="supporting" color="secondary" hasTabularNumbers>{clock(row.created_at)}</Text> },
+                                  { width: pixel(104), key: "source", header: "来源", renderCell: (row) => SOURCE[row.source ?? ""] ?? "任务" },
+                                  { width: pixel(104), key: "type", header: "步骤", renderCell: (row) => EVENTS[row.type] ?? row.type },
+                                  { width: proportional(1, { minWidth: 130 }), key: "terms", header: "关键词", renderCell: (row) => <Text type="supporting" color="secondary" maxLines={1}>{row.details.terms?.join(" / ") || "—"}</Text> },
+                                  { width: proportional(3, { minWidth: 220 }), key: "result", header: "详情", renderCell: (row) => <Text type="supporting" color="primary" maxLines={1}>{eventSummary(row)}</Text> },
+                                ]}
+                              />
+                            </Card>
                           )}
                           <HStack justify="end" gap={2}>
                             <Button label="较新" variant="secondary" size="sm" isDisabled={eventTrail.length === 0} onClick={() => { const trail = [...eventTrail]; setEventCursor(trail.pop() ?? null); setEventTrail(trail); }} />
@@ -951,17 +955,19 @@ export function StatusPage() {
                           {detail.issues.length === 0 ? (
                             <Text type="body" color="secondary">本次任务没有 AI 翻译或评分异常</Text>
                           ) : (
-                            <Table
-                              density="compact"
-                              idKey="id"
-                              data={detail.issues}
-                              columns={[
-                                { width: pixel(104), key: "source", header: "来源", renderCell: (row) => SOURCE[row.source] ?? row.source },
-                                { width: proportional(2, { minWidth: 160 }), key: "matched_target", header: "目标", renderCell: (row) => <Text type="body" maxLines={1}>{row.matched_target}</Text> },
-                                { width: proportional(2, { minWidth: 160 }), key: "translation_error", header: "翻译", renderCell: (row) => row.translation_error || "—" },
-                                { width: proportional(2, { minWidth: 160 }), key: "relevance_error", header: "评分", renderCell: (row) => row.relevance_error || "—" },
-                              ]}
-                            />
+                            <Card padding={0}>
+                              <Table
+                                density="compact"
+                                idKey="id"
+                                data={detail.issues}
+                                columns={[
+                                  { width: pixel(104), key: "source", header: "来源", renderCell: (row) => SOURCE[row.source] ?? row.source },
+                                  { width: proportional(2, { minWidth: 160 }), key: "matched_target", header: "目标", renderCell: (row) => <Text type="body" maxLines={1}>{row.matched_target}</Text> },
+                                  { width: proportional(2, { minWidth: 160 }), key: "translation_error", header: "翻译", renderCell: (row) => row.translation_error || "—" },
+                                  { width: proportional(2, { minWidth: 160 }), key: "relevance_error", header: "评分", renderCell: (row) => row.relevance_error || "—" },
+                                ]}
+                              />
+                            </Card>
                           )}
                         </VStack>
                       ) : null}
