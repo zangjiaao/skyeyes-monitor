@@ -42,15 +42,15 @@ describe("Apify X 接口适配", () => {
     expect(() => validateSettingsPatch({ apify_max_posts: "300" })).toThrow(/5 到 200/);
   });
 
-  it("构造 danek 与 apidojo 的请求端点和入参", () => {
+  it("构造 danek 与 apidojo 的请求端点和入参，并将 -is:retweet 转为网页搜索语法 -filter:retweets", () => {
     expect(buildApifyEndpoint("danek/twitter-scraper").toString()).toContain("/acts/danek~twitter-scraper/run-sync-get-dataset-items?timeout=45");
-    expect(buildApifyBody("danek/twitter-scraper", '"Khorgos"', 30)).toEqual({
-      query: '"Khorgos"',
+    expect(buildApifyBody("danek/twitter-scraper", '"Khorgos" since_time:1 until_time:2 -is:retweet', 30)).toEqual({
+      query: '"Khorgos" since_time:1 until_time:2 -filter:retweets',
       search_type: "Latest",
       max_posts: 30,
     });
-    expect(buildApifyBody("apidojo/twitter-scraper-lite", '"Khorgos"', 30)).toEqual({
-      searchTerms: ['"Khorgos"'],
+    expect(buildApifyBody("apidojo/twitter-scraper-lite", '"Khorgos" -is:retweet', 30)).toEqual({
+      searchTerms: ['"Khorgos" -filter:retweets'],
       sort: "Latest",
       maxItems: 30,
       includeSearchTerms: true,

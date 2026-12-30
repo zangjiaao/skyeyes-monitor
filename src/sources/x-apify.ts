@@ -44,18 +44,23 @@ export function buildApifyEndpoint(actor: string): URL {
   );
 }
 
+export function toApifyQuery(query: string): string {
+  return query.replace(/(^|\s)-is:retweet(?=\s|$)/g, "$1-filter:retweets");
+}
+
 export function buildApifyBody(actor: string, query: string, maxPosts: number): Record<string, unknown> {
   const normalized = normalizeApifyActor(actor).toLowerCase();
+  const apifyQuery = toApifyQuery(query);
   if (normalized.startsWith("apidojo/")) {
     return {
-      searchTerms: [query],
+      searchTerms: [apifyQuery],
       sort: "Latest",
       maxItems: maxPosts,
       includeSearchTerms: true,
     };
   }
   return {
-    query,
+    query: apifyQuery,
     search_type: "Latest",
     max_posts: maxPosts,
   };
